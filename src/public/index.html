@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>System Data Boomer</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="wrap">
+
+  <header class="top">
+    <div class="title">
+      <h1>System Data Boomer</h1>
+      <span class="sub">What macOS hides inside that grey “System Data” bar — measured, explained, and rated.</span>
+    </div>
+
+    <div class="gauge">
+      <div class="gauge-head">
+        <div class="stat hero">
+          <div class="k">Accumulated / reclaimable</div>
+          <div class="v reclaim" id="g-reclaim">—</div>
+        </div>
+        <div class="stat">
+          <div class="k">Measured System Data</div>
+          <div class="v" id="g-total">—</div>
+        </div>
+        <div class="stat">
+          <div class="k">Fresh-install baseline</div>
+          <div class="v" id="g-base">—<small>est.</small></div>
+        </div>
+        <div class="gauge-spacer"></div>
+        <div class="stat">
+          <div class="k">Disk free</div>
+          <div class="v" id="g-free">—</div>
+        </div>
+      </div>
+
+      <div class="bar" id="g-bar" aria-hidden="true"></div>
+      <div class="barkey">
+        <span><i class="dot" style="background:var(--safe)"></i>Safe to clean <b id="k-safe">—</b></span>
+        <span><i class="dot" style="background:var(--caution)"></i>Clean with care <b id="k-caution">—</b></span>
+        <span><i class="dot" style="background:var(--never)"></i>Do not clean <b id="k-never">—</b></span>
+        <span id="k-status" class="scanning"><i class="spin"></i><span id="k-progress">starting scan…</span></span>
+      </div>
+
+      <div class="banner hidden" id="fda-banner"></div>
+    </div>
+  </header>
+
+  <div class="tabs" role="tablist">
+    <button class="tab" role="tab" id="tab-map"   aria-selected="true"  data-view="map">Junk map</button>
+    <button class="tab" role="tab" id="tab-table" aria-selected="false" data-view="table">All targets<span class="count" id="tab-count"></span></button>
+    <button class="tab" role="tab" id="tab-plan"  aria-selected="false" data-view="plan">Restore plan</button>
+  </div>
+
+  <div class="cols">
+    <main>
+      <section class="card" id="view-map">
+        <div class="card-head">
+          <strong id="map-title">Every byte, by size and risk</strong>
+          <span id="map-crumb"></span>
+          <span style="flex:1"></span>
+          <span class="sub" style="color:var(--ink-3)">Area = size · Colour = risk · Click to inspect</span>
+        </div>
+        <svg id="map" role="img" aria-label="Treemap of System Data by size and safety tier"></svg>
+      </section>
+
+      <section class="card hidden" id="view-table">
+        <div class="card-head"><strong>All scan targets</strong><span style="flex:1"></span><span style="color:var(--ink-3)">Click a column to sort</span></div>
+        <div style="overflow-x:auto">
+          <table>
+            <thead><tr>
+              <th data-sort="label">Target</th>
+              <th data-sort="tier">Risk</th>
+              <th data-sort="bytes" class="num">Size</th>
+              <th data-sort="group">Group</th>
+              <th data-sort="path">Location</th>
+            </tr></thead>
+            <tbody id="tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card hidden" id="view-plan">
+        <div class="card-head">
+          <strong>Restore plan</strong>
+          <span style="flex:1"></span>
+          <span style="color:var(--ink-3)">Zero-risk items first, then by size. Work through it — never as a batch.</span>
+        </div>
+        <div id="plan-list"></div>
+        <div class="plan-total">
+          <span>If you complete every checked item:</span>
+          <span class="big" id="plan-total">0 B</span>
+          <span style="flex:1"></span>
+          <span style="color:var(--ink-3);font-size:12.5px" id="plan-count"></span>
+        </div>
+      </section>
+
+      <div class="legend">
+        <div class="leg"><div class="lh"><i class="dot" style="background:var(--safe)"></i>Safe to clean</div>
+          <p>Regenerable. The worst case is one slow rebuild or re-download. Nothing you made is lost.</p></div>
+        <div class="leg"><div class="lh"><i class="dot" style="background:var(--caution)"></i>Clean with care</div>
+          <p>Recoverable, but it costs something real: re-sign-ins, lost local state, or a multi-gigabyte re-download. Read the note first.</p></div>
+        <div class="leg"><div class="lh"><i class="dot" style="background:var(--never)"></i>Do not clean</div>
+          <p>Live user data or OS-managed state. Deleting means permanent loss or an unstable system. This tool refuses to touch these.</p></div>
+      </div>
+
+      <p class="foot" id="foot"></p>
+    </main>
+
+    <aside class="card" id="detail">
+      <div class="d-empty" id="d-empty">Select anything in the map or table to see what it is, why it exists, and whether it is safe to remove.</div>
+      <div class="d-body hidden" id="d-body"></div>
+    </aside>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+<script src="/app.js" type="module"></script>
+</body>
+</html>

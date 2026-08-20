@@ -1,0 +1,12 @@
+{
+  "name": "system-data-boomer",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Local macOS System Data inspector with a browser GUI. Read-only by default.",
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "start": "node src/server.js",
+    "scan": "node src/server.js --no-open"
+  }
+}
