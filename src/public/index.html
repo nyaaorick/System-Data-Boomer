@@ -44,7 +44,42 @@
         <span id="k-status" class="scanning"><i class="spin"></i><span id="k-progress">starting scan…</span></span>
       </div>
 
-      <div class="banner hidden" id="fda-banner"></div>
+      <div class="access" id="access">
+        <div class="access-row" id="row-fda">
+          <span class="access-led" id="led-fda"></span>
+          <div class="access-text">
+            <b>Full Disk Access</b>
+            <span id="fda-detail">checking…</span>
+          </div>
+          <div class="access-acts" id="fda-acts"></div>
+        </div>
+
+        <div class="access-row" id="row-sudo">
+          <span class="access-led" id="led-sudo"></span>
+          <div class="access-text">
+            <b>Administrator access</b>
+            <span id="sudo-detail">checking…</span>
+          </div>
+          <div class="access-acts" id="sudo-acts"></div>
+        </div>
+
+        <form class="sudo-form hidden" id="sudo-form" autocomplete="off">
+          <label for="sudo-pass">Account password for <b id="sudo-user">this Mac</b></label>
+          <div class="sudo-input">
+            <input type="password" id="sudo-pass" name="sudo-pass" autocomplete="current-password"
+                   placeholder="password" aria-label="account password">
+            <button type="submit" class="act" id="sudo-go">Authorize</button>
+            <button type="button" class="act" id="sudo-cancel">Cancel</button>
+          </div>
+          <p class="sudo-note">
+            Used once to obtain a short-lived <code>sudo</code> ticket, then discarded. It is never
+            stored, never written to disk, never logged, and never leaves this Mac. Elevation is
+            <b>scan-only</b> — it lets the tool measure root-owned paths, and is never used to delete
+            anything. You can revoke it at any time.
+          </p>
+          <p class="sudo-err hidden" id="sudo-err"></p>
+        </form>
+      </div>
     </div>
   </header>
 

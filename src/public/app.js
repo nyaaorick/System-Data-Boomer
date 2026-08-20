@@ -5,6 +5,7 @@ const S = {
   targets: [], byId: new Map(), tiers: {}, groups: {}, baseline: null,
   scans: new Map(), selected: null, drill: null, view: 'map',
   sort: { key: 'bytes', dir: -1 }, checked: new Set(), done: false, disk: null,
+  access: null, scanning: false,
 };
 
 /* ------------------------------------------------------------- utilities --- */
@@ -77,7 +78,9 @@ function renderGauge() {
   $('foot').innerHTML =
     `Sizes come from <code>du -skx</code> and are base-1000 (1 GB = 1,000,000,000 bytes), so they read slightly larger than Finder’s ` +
     `binary figures for the same files. APFS clones and hard links are counted once, which means totals can under-report what Finder shows. ` +
-    `Symlinks are never followed. This tool is read-only apart from an explicit move-to-Trash, never uses <code>sudo</code>, and sends nothing over the network.` +
+    `Symlinks are never followed. This tool is read-only until you explicitly delete something, and sends nothing over the network. ` +
+    `Removal offers two modes: <b>Move to Trash</b> is recoverable but frees no space until you empty the Trash, and <b>Delete permanently</b> is <code>rm -rf</code> — space back immediately, no undo. ` +
+    `<code>sudo</code> is used only to <em>measure</em> root-owned paths when you authorize it, never to delete — root-owned targets stay non-deletable either way.` +
     (base ? ` The baseline is an estimate of a clean macOS install’s System Data, not a measurement of your Mac.` : '');
 }
 
@@ -294,7 +297,7 @@ function renderDetail() {
         <div class="d-acts">
           <button class="act" id="a-reveal">Reveal in Finder</button>
           <button class="act" id="a-copy">Copy path</button>
-          ${parent.tier === 'NEVER' ? '' : `<button class="act danger" id="a-trash">Move to Trash…</button>`}
+          ${parent.tier === 'NEVER' ? '' : `<button class="act" id="a-trash">Move to Trash</button><button class="act danger" id="a-delete">Delete permanently…</button>`}
         </div>`;
       wireActions(parent, kid.path);
       return;
@@ -328,8 +331,8 @@ function renderDetail() {
       ${t.paths.length ? `<button class="act" id="a-reveal">Reveal in Finder</button><button class="act" id="a-copy">Copy path</button>` : ''}
       ${s.children?.length ? `<button class="act" id="a-drill">Break down by item</button>` : ''}
       ${canAct
-        ? `<button class="act danger" id="a-trash">Move to Trash…</button>`
-        : `<button class="act" disabled title="${esc(t.tier === 'NEVER' ? 'Blocked: this tier is refused by the server.' : 'Managed by macOS or needs root — out of scope for this tool.')}">Move to Trash — blocked</button>`}
+        ? `<button class="act primary" id="a-trash">Move to Trash</button><button class="act danger" id="a-delete">Delete permanently…</button>`
+        : `<button class="act" disabled title="${esc(t.tier === 'NEVER' ? 'Blocked: this tier is refused by the server.' : 'Root-owned or managed by macOS — elevation here is scan-only, so deletion is refused.')}">Remove — blocked</button>`}
     </div>
     ${s.children?.length ? `<div class="d-kids"><h4>Largest items inside${s.childCount > s.children.length ? ` (top ${s.children.length} of ${s.childCount})` : ''}</h4>
       ${s.children.map((c) => `<div class="kid"><span class="kn" title="${esc(c.path)}">${esc(c.name)}</span><span class="kv">${fmt(c.bytes)}</span></div>`).join('')}</div>` : ''}`;
@@ -348,27 +351,69 @@ function wireActions(target, pathStr) {
     toast(r.ok ? 'Revealed in Finder' : 'Could not reveal that path');
   });
   $('a-copy')?.addEventListener('click', () => navigator.clipboard.writeText(pathStr).then(() => toast('Path copied')));
-  $('a-trash')?.addEventListener('click', () => trashFlow(target, pathStr));
+  $('a-trash')?.addEventListener('click', () => deleteFlow(target, pathStr, false));
+  $('a-delete')?.addEventListener('click', () => deleteFlow(target, pathStr, true));
 }
 
-async function trashFlow(target, pathStr) {
-  const warn = target.tier === 'CAUTION'
-    ? `\n\nThis is rated “clean with care”:\n${target.ifDeleted}\n`
-    : '\n';
-  const typed = prompt(
-    `Move to Trash:\n${pathStr}${warn}\nIt goes to ~/.Trash, so you can put it back until you empty the Trash.\n\n` +
-    `Type the target name exactly to confirm:\n${target.label}`);
-  if (typed === null) return;
+/**
+ * Confirmation is scaled to what is actually at stake:
+ *
+ *   tier      Move to Trash            Delete permanently
+ *   SAFE      immediate, no dialog     one OK/Cancel
+ *   CAUTION   OK/Cancel with the cost  type the target name
+ *   NEVER     refused server-side      refused server-side
+ *
+ * Making someone type a name to reclaim a regenerable cache is friction with no
+ * safety value, so SAFE never asks for it.
+ */
+async function deleteFlow(target, pathStr, permanent) {
+  const size = fmt(scanOf(target.id).bytes);
+  const safe = target.tier === 'SAFE';
+  let confirmText;
 
-  const res = await api('/api/trash', {
+  if (!permanent) {
+    if (!safe && !window.confirm(
+      `Move to Trash:\n${pathStr}\n\n${target.ifDeleted}\n\n` +
+      `It stays recoverable in ~/.Trash, but frees no disk space until you empty it.`)) return;
+  } else if (safe) {
+    if (!window.confirm(
+      `Delete permanently (rm -rf):\n${pathStr}\n\n` +
+      `This does NOT go to the Trash and cannot be undone. ${target.label} is regenerable, ` +
+      `so the cost is one slow rebuild.`)) return;
+  } else {
+    const typed = prompt(
+      `PERMANENTLY DELETE (rm -rf):\n${pathStr}\n\n${target.ifDeleted}\n\n` +
+      `This does NOT go to the Trash. It cannot be undone.\n\n` +
+      `Type the target name exactly to confirm:\n${target.label}`);
+    if (typed === null) return;
+    confirmText = typed;
+  }
+
+  const res = await api('/api/delete', {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ id: target.id, path: pathStr, confirm: typed }),
+    body: JSON.stringify({
+      id: target.id, path: pathStr,
+      mode: permanent ? 'permanent' : 'trash',
+      confirm: confirmText,
+    }),
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) return toast(data.error || 'Refused');
+
+  if (!res.ok) {
+    if (data.skippedCount) {
+      alert(`${data.error}\n\nBlocked paths (${data.skippedCount} total):\n` +
+        data.skipped.map((k) => `  ${k.path}  [${k.code}${k.hint ? ' — ' + k.hint : ''}]`).join('\n'));
+      return;
+    }
+    return toast(data.error || 'Refused');
+  }
 
   S.scans.set(target.id, data.target);
-  toast(`Moved to Trash — ${fmt(data.freedBytes)} reclaimable once emptied`);
+  const partial = data.skippedCount ? ` — ${data.skippedCount} protected item${data.skippedCount > 1 ? 's' : ''} skipped` : '';
+  toast(data.recoverable
+    ? `Moved ${fmt(data.movedBytes)} to the Trash — empty it to reclaim the space${partial}`
+    : `Deleted permanently — ${fmt(data.freedBytes)} freed (was ${size})${partial}`);
+  if (data.skippedCount) console.info('Skipped (macOS-protected):', data.skipped);
   render();
 }
 
@@ -389,21 +434,128 @@ function render() {
   renderDetail();
 }
 
+/* ---------------------------------------------------------------- access --- */
+function renderAccess() {
+  const a = S.access;
+  if (!a) return;
+
+  // --- Full Disk Access ---
+  const fda = a.fullDiskAccess || {};
+  const appName = fda.app?.name;
+  $('led-fda').className = 'access-led ' + (fda.granted ? 'on' : 'off');
+  $('fda-detail').innerHTML = fda.granted
+    ? 'Granted — protected parts of <code>~/Library</code> are being measured.'
+    : `Not granted${appName ? ` for <b>${esc(appName)}</b>` : ''} — Messages, Mail and some
+       containers read as “needs access”.`;
+  $('fda-acts').innerHTML = fda.granted
+    ? `<button class="act" id="fda-recheck">Re-check</button>`
+    : `<button class="act" id="fda-open">Open Settings</button><button class="act" id="fda-recheck">Re-check</button>`;
+
+  // --- Administrator elevation ---
+  const sudo = a.sudo || {};
+  $('led-sudo').className = 'access-led ' + (sudo.active ? 'on' : 'off');
+  $('sudo-detail').innerHTML = sudo.active
+    ? 'Authorized — root-owned paths are being measured. <b>Scan-only:</b> never used to delete.'
+    : 'Not authorized — root-owned paths (<code>/private/var</code>, system caches) cannot be measured.';
+  $('sudo-acts').innerHTML = sudo.active
+    ? `<button class="act" id="sudo-lock">Revoke</button><button class="act" id="sudo-rescan">Rescan</button>`
+    : `<button class="act" id="sudo-ask">Enter password…</button>`;
+}
+
+function wireAccess() {
+  const panel = $('access');
+  panel.addEventListener('click', async (e) => {
+    const id = e.target.id;
+
+    if (id === 'fda-open') {
+      await api('/api/access/fda-settings', { method: 'POST' });
+      toast('Opened Full Disk Access settings — add the app, then restart it');
+    }
+    if (id === 'fda-recheck' || id === 'sudo-rescan') await refreshAccess(id === 'sudo-rescan');
+    if (id === 'sudo-ask') {
+      $('sudo-form').classList.remove('hidden');
+      $('sudo-pass').focus();
+    }
+    if (id === 'sudo-cancel') closeSudoForm();
+    if (id === 'sudo-lock') {
+      const r = await api('/api/access/lock', { method: 'POST' });
+      const d = await r.json().catch(() => ({}));
+      if (d.access) S.access = d.access;
+      renderAccess();
+      toast('Administrator access revoked');
+    }
+  });
+
+  $('sudo-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const input = $('sudo-pass');
+    const secret = input.value;
+    if (!secret) return;
+
+    const btn = $('sudo-go');
+    btn.disabled = true; btn.textContent = 'Authorizing…';
+    $('sudo-err').classList.add('hidden');
+
+    let data = {};
+    try {
+      const res = await api('/api/access/unlock', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ secret }),
+      });
+      data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'could not authorize');
+    } catch (err) {
+      $('sudo-err').textContent = err.message;
+      $('sudo-err').classList.remove('hidden');
+      btn.disabled = false; btn.textContent = 'Authorize';
+      input.value = ''; input.focus();
+      return;
+    } finally {
+      // Clear the field either way — never leave the secret sitting in the DOM.
+      input.value = '';
+      btn.disabled = false; btn.textContent = 'Authorize';
+    }
+
+    if (data.access) S.access = data.access;
+    closeSudoForm();
+    renderAccess();
+    toast('Authorized — rescanning with elevated measurement');
+    await stream();
+  });
+}
+
+function closeSudoForm() {
+  $('sudo-pass').value = '';
+  $('sudo-err').classList.add('hidden');
+  $('sudo-form').classList.add('hidden');
+}
+
+async function refreshAccess(rescan) {
+  const before = JSON.stringify(S.access);
+  S.access = await (await api('/api/access')).json();
+  renderAccess();
+  const changed = JSON.stringify(S.access) !== before;
+  if (rescan || changed) {
+    toast(changed ? 'Permissions changed — rescanning' : 'Rescanning');
+    await stream();
+  } else {
+    toast('No change yet — if you just granted access, restart the app you added');
+  }
+}
+
 /* ------------------------------------------------------------------ boot --- */
 async function boot() {
   const cat = await (await api('/api/catalog')).json();
   S.targets = cat.targets;
   S.byId = new Map(cat.targets.map((t) => [t.id, t]));
   S.tiers = cat.tiers; S.groups = cat.groups; S.baseline = cat.baseline;
+  S.home = cat.home || '';
+  const user = S.home.split('/').filter(Boolean).pop();
+  if (user) $('sudo-user').textContent = user;
 
-  if (!cat.fullDiskAccess.granted) {
-    const b = $('fda-banner');
-    b.classList.remove('hidden');
-    b.innerHTML = `<b>Partial scan.</b> This terminal does not have Full Disk Access, so protected parts of
-      <code>~/Library</code> (Messages, Mail, some containers) cannot be measured and appear as “needs access”.
-      Granting it is optional — System Settings → Privacy &amp; Security → Full Disk Access, then add your terminal
-      and restart it. This tool never asks for <code>sudo</code>, and it under-reports rather than guessing.`;
-  }
+  S.access = cat.access;
+  renderAccess();
+  wireAccess();
 
   api('/api/disk').then((r) => r.json()).then((d) => { S.disk = d; renderGauge(); }).catch(() => {});
 
@@ -426,6 +578,11 @@ async function boot() {
 }
 
 async function stream() {
+  if (S.scanning) return;                      // a rescan must not race the first scan
+  S.scanning = true;
+  S.done = false;
+  $('k-status').innerHTML = `<i class="spin"></i><span id="k-progress">scanning…</span>`;
+
   const res = await api('/api/scan');
   const reader = res.body.getReader();
   const dec = new TextDecoder();
@@ -448,8 +605,12 @@ async function stream() {
   }
 
   S.done = true;
+  S.scanning = false;
   const { safe } = totals();
-  $('k-status').innerHTML = `<span style="color:var(--safe)">✓</span> scan complete — ${fmt(safe)} is safe to clean right now`;
+  const blocked = S.targets.filter((t) => scanOf(t.id).denied).length;
+  $('k-status').innerHTML =
+    `<span style="color:var(--safe)">✓</span> scan complete — ${fmt(safe)} is safe to clean right now` +
+    (blocked ? ` <span style="color:var(--caution)">· ${blocked} target${blocked > 1 ? 's' : ''} still blocked</span>` : '');
   // Pre-check the zero-risk items so the restore plan opens with a usable default.
   for (const { t } of planRows()) if (t.tier === 'SAFE') S.checked.add(t.id);
   render();

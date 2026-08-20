@@ -1,5 +1,5 @@
 // Local HTTP server. Binds 127.0.0.1 only, token-guarded, no network egress.
-// The only mutating route is POST /api/trash. AI.md §3, §7.
+// The only mutating route is POST /api/delete, which is permanent. AI.md §3, §7.
 import http from 'node:http';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -9,7 +9,11 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { TARGETS, TIERS, GROUPS, BASELINE, TARGETS_BY_ID, isDeletable } from './catalog.js';
-import { scanAll, scanTarget, diskUsage, probeFullDiskAccess, expand, collapse } from './scan.js';
+import {
+  scanAll, scanTarget, diskUsage, probeFullDiskAccess, expand, collapse,
+  sudoStatus, sudoUnlock, sudoDrop, openFdaSettings, FDA_SETTINGS_URL,
+} from './scan.js';
+import { removeBestEffort, trashBestEffort } from './remove.js';
 
 const run = promisify(execFile);
 const HOME = homedir();
@@ -65,7 +69,15 @@ async function readBody(req, limit = 1 << 16) {
 async function resolveTrashTarget(id, rawPath) {
   const t = TARGETS_BY_ID.get(id);
   if (!t) return { error: 'unknown target', code: 404 };
-  if (!isDeletable(id)) return { error: `"${t.label}" is tier ${t.tier} and cannot be removed by this tool`, code: 403 };
+  if (!isDeletable(id)) {
+    // Two distinct reasons, and conflating them makes the refusal look arbitrary.
+    const why = t.tier === 'NEVER'
+      ? `is tier NEVER — live user data or OS-managed state`
+      : t.requiresRoot
+        ? `is root-owned, and elevation in this tool is scan-only: sudo is never used to delete`
+        : `is managed by macOS and has no fixed path to act on`;
+    return { error: `"${t.label}" ${why}. Refused.`, code: 403 };
+  }
 
   const abs = path.resolve(expand(rawPath));
   const owned = t.paths.map((p) => path.resolve(expand(p)));
@@ -84,26 +96,66 @@ async function resolveTrashTarget(id, rawPath) {
   } catch {
     return { error: 'path does not exist', code: 404 };
   }
-  return { target: t, abs };
+  return { target: t, abs, isSelf };
+}
+
+
+/** Combined permission state for the UI's access panel. */
+async function accessState() {
+  const [fda, sudo] = await Promise.all([probeFullDiskAccess(), sudoStatus(true)]);
+  return {
+    fullDiskAccess: fda,
+    sudo: { active: sudo, scanOnly: true },
+    settingsUrl: FDA_SETTINGS_URL,
+  };
 }
 
 async function handleApi(req, res, url) {
   const route = url.pathname;
 
   if (route === '/api/catalog') {
-    const fda = await probeFullDiskAccess();
     return json(res, 200, {
       targets: TARGETS.map((t) => ({ ...t, paths: t.paths })),
       tiers: TIERS,
       groups: GROUPS,
       baseline: BASELINE,
-      fullDiskAccess: fda,
+      access: await accessState(),
       home: HOME,
     });
   }
 
   if (route === '/api/disk') {
     return json(res, 200, await diskUsage());
+  }
+
+  // --- access: Full Disk Access + administrator elevation -------------------
+  if (route === '/api/access') {
+    return json(res, 200, await accessState());
+  }
+
+  if (route === '/api/access/fda-settings' && req.method === 'POST') {
+    await openFdaSettings();
+    return json(res, 200, { ok: true, url: FDA_SETTINGS_URL });
+  }
+
+  if (route === '/api/access/unlock' && req.method === 'POST') {
+    const body = await readBody(req);
+    const secret = typeof body.secret === 'string' ? body.secret : '';
+    if (!secret) return json(res, 400, { error: 'no password supplied' });
+
+    const result = await sudoUnlock(secret);
+    // The secret is never stored, logged, or echoed. Drop the only reference now.
+    body.secret = null;
+
+    if (!result.ok) return json(res, 401, { error: result.reason || 'could not authorize' });
+    await fs.appendFile(ACTION_LOG, `${new Date().toISOString()}\tELEVATE\tsudo ticket obtained (scan-only)\n`, 'utf8');
+    return json(res, 200, { ok: true, access: await accessState() });
+  }
+
+  if (route === '/api/access/lock' && req.method === 'POST') {
+    await sudoDrop();
+    await fs.appendFile(ACTION_LOG, `${new Date().toISOString()}\tELEVATE\tsudo ticket dropped\n`, 'utf8');
+    return json(res, 200, { ok: true, access: await accessState() });
   }
 
   if (route === '/api/scan') {
@@ -136,35 +188,65 @@ async function handleApi(req, res, url) {
     return json(res, 200, { ok: true });
   }
 
-  if (route === '/api/trash' && req.method === 'POST') {
+  // Two modes. `trash` (default) is recoverable and frees no space until the
+  // Trash is emptied; `permanent` is rm -rf and frees space immediately.
+  //
+  // Confirmation is proportionate to what is actually at stake, not uniform:
+  // typing the target name is required only for a permanent delete of a CAUTION
+  // target. SAFE material is regenerable, so making the user type a name to
+  // reclaim a cache is friction with no safety value.
+  if (route === '/api/delete' && req.method === 'POST') {
     const body = await readBody(req);
     const check = await resolveTrashTarget(String(body.id || ''), String(body.path || ''));
     if (check.error) return json(res, check.code, { error: check.error });
 
     const { target, abs } = check;
-    if (body.confirm !== target.label) {
-      return json(res, 400, { error: `confirmation text must exactly match "${target.label}"` });
+    const permanent = body.mode === 'permanent';
+    const needsTypedName = permanent && target.tier === 'CAUTION';
+
+    if (needsTypedName && body.confirm !== target.label) {
+      return json(res, 400, { error: `permanently deleting a "clean with care" target requires typing "${target.label}" exactly` });
     }
 
     const before = await scanTarget(target.id).catch(() => ({ bytes: 0 }));
-    const trashDir = path.join(HOME, '.Trash');
-    let dest = path.join(trashDir, path.basename(abs));
-    try {
-      await fs.lstat(dest);
-      dest = path.join(trashDir, `${path.basename(abs)} ${Date.now()}`);
-    } catch { /* name is free */ }
 
-    try {
-      await fs.rename(abs, dest); // move, never unlink — always undoable from the Trash
-    } catch (err) {
-      if (err.code === 'EXDEV') return json(res, 500, { error: 'path is on another volume; move it to the Trash from Finder instead' });
-      return json(res, 500, { error: `move failed: ${err.code || err.message}` });
-    }
+    const { skipped } = permanent
+      ? await removeBestEffort(abs, { keepRoot: check.isSelf, display: collapse })
+      : await trashBestEffort(abs, { keepRoot: check.isSelf, display: collapse, trashDir: path.join(HOME, '.Trash') });
 
     const after = await scanTarget(target.id).catch(() => ({ bytes: 0 }));
-    const line = `${new Date().toISOString()}\tTRASH\t${target.id}\t${collapse(abs)}\t${before.bytes - after.bytes}\n`;
+    const moved = Math.max(0, before.bytes - after.bytes);
+
+    // Everything blocked and nothing moved is a genuine failure; anything else is
+    // a real (if partial) result and must be reported as one.
+    if (moved === 0 && skipped.length) {
+      const tcc = skipped.some((k) => k.code === 'EPERM' || k.code === 'EACCES');
+      return json(res, 403, {
+        error: tcc
+          ? 'Nothing could be removed: macOS is protecting these paths. Grant Full Disk Access in the Access panel above, restart the app, and try again.'
+          : `Nothing could be removed (${skipped[0].code}${skipped[0].hint ? ' — ' + skipped[0].hint : ''}).`,
+        skipped: skipped.slice(0, 10),
+        skippedCount: skipped.length,
+      });
+    }
+
+    const verb = permanent ? 'DELETE' : 'TRASH';
+    const line = `${new Date().toISOString()}\t${verb}\t${target.id}\t${collapse(abs)}\t${moved}` +
+      (skipped.length ? `\tskipped=${skipped.length}` : '') + '\n';
     await fs.appendFile(ACTION_LOG, line, 'utf8');
-    return json(res, 200, { ok: true, movedTo: collapse(dest), freedBytes: Math.max(0, before.bytes - after.bytes), target: after });
+
+    return json(res, 200, {
+      ok: true,
+      mode: permanent ? 'permanent' : 'trash',
+      recoverable: !permanent,
+      path: collapse(abs),
+      freedBytes: permanent ? moved : 0,   // a Trash move frees nothing yet
+      movedBytes: moved,
+      keptRoot: check.isSelf,
+      skippedCount: skipped.length,
+      skipped: skipped.slice(0, 10),
+      target: after,
+    });
   }
 
   return json(res, 404, { error: 'no such route' });
@@ -219,10 +301,13 @@ const fda = await probeFullDiskAccess();
 console.log(`\n  System Data Boomer  ·  read-only scan of macOS System Data\n`);
 console.log(`  ${link}\n`);
 if (!fda.granted) {
-  console.log(`  Note: this terminal does not have Full Disk Access, so parts of`);
-  console.log(`  ~/Library cannot be measured and will show as "needs permission".`);
-  console.log(`  Granting it is optional: System Settings > Privacy & Security >`);
-  console.log(`  Full Disk Access. This tool never asks for sudo.\n`);
+  const who = fda.app?.name ? `"${fda.app.name}"` : 'your terminal';
+  console.log(`  Note: ${who} does not have Full Disk Access yet, so parts of`);
+  console.log(`  ~/Library cannot be measured and will show as "needs access".`);
+  console.log(`  Fix both permissions from the Access panel in the page — it can`);
+  console.log(`  open the right Settings pane and take an admin password for`);
+  console.log(`  measuring root-owned paths. Elevation is scan-only: sudo is`);
+  console.log(`  never used to delete anything.\n`);
 }
 console.log(`  Ctrl-C to stop.\n`);
 

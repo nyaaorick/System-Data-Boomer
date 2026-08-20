@@ -117,16 +117,81 @@ We never present it as measured.
 2. **Localhost only.** Bind `127.0.0.1`, never `0.0.0.0`. A random per-session
    token is required on every API call so no other local process can drive it.
 3. **No network egress.** No telemetry, no CDN. Works fully with Wi-Fi off.
-4. **No `sudo`, ever.** Root-only paths are reported as unreadable, with the
-   reason. We never escalate.
-5. **Deletion is Trash-only.** `mv` into `~/.Trash`. Never `rm -rf`. Always undoable.
+4. **Elevation is opt-in, scan-only, and never persisted.** *(Amended 2026-08-21;
+   the original rule was "No `sudo`, ever." The user asked for both permissions to
+   be handled inside the tool, because reporting ten targets as "needs access" and
+   sending people to a Settings pane is a worse answer than measuring them.)*
+   The amended envelope, all of which is enforced in code:
+   - The password is used **once**, on stdin, to obtain a short-lived `sudo`
+     ticket via `sudo -S -v`, then dropped. It is never stored, never written to
+     disk, never logged, never placed in `argv` (where `ps` would expose it), and
+     never included in a response body or an error string.
+   - Elevation is used **only for `du` measurement**, and only for paths inside an
+     allowlist of roots (`/private/var`, `/Library`, `/System/Volumes/Data`,
+     `/Users`). It can never be aimed somewhere arbitrary.
+   - **Elevation never enables deletion.** `isDeletable()` still returns false for
+     every `requiresRoot` target, and the `NEVER` tier is still refused. There is
+     no code path in which `sudo` removes a file.
+   - The user can revoke at any time (`sudo -k`), and both grant and revoke are
+     written to the action log.
+5. **Two removal modes, and confirmation proportionate to the risk.**
+   *(Amended twice. The original rule was Trash-only. It was then wrongly
+   rewritten to permanent-only — the user asked to **add** `rm -rf` as an option,
+   not to remove the recoverable path. Both now exist, with Trash as the
+   default.)*
+
+   | Mode | Behaviour | Frees space | Undo |
+   |---|---|---|---|
+   | **Move to Trash** (default) | `rename()` into `~/.Trash` | not until emptied | yes |
+   | **Delete permanently** | `rm -rf` semantics | immediately | no |
+
+   Both are best-effort and never hand a path to a shell. Confirmation scales to
+   what is actually at stake, rather than being uniform:
+
+   | Tier | Move to Trash | Delete permanently |
+   |---|---|---|
+   | `SAFE` | one click, no dialog | one OK/Cancel |
+   | `CAUTION` | OK/Cancel showing the cost | must type the target name |
+   | `NEVER` | refused server-side | refused server-side |
+
+   Requiring someone to type a target's name to reclaim a regenerable cache is
+   friction with no safety value, so `SAFE` never asks for it. The typed name is
+   reserved for the one case that is both irreversible and costly: permanently
+   deleting a `CAUTION` target. This is enforced server-side, not in the client.
+
+   **Two macOS facts that make a naive removal fail, both learned the hard way:**
+
+   1. **`~/Library/Caches` carries an ACL of `group:everyone deny delete`.** macOS
+      forbids removing *or moving* that directory itself, even by its owner, so a
+      removal aimed at the directory fails outright. Hence `keepRoot`: for a
+      target's *own* path we operate on its contents and leave the directory in
+      place; only drill-down children are removed whole. Verify with
+      `ls -lde ~/Library/Caches`.
+   2. **One protected entry must not abandon the job.** A plain recursive remove
+      throws on the first unremovable path and gives up, stranding gigabytes and
+      looking like a flat refusal. Removal is therefore best-effort: act on
+      everything reachable, collect what was not, and report the partial result
+      honestly — `freed X, N items skipped` — rather than as a failure.
+
+   Both behaviours live in `src/remove.js`, the only module that removes data,
+   kept separate so the destructive surface is small and auditable. Its
+   regression suite (`npm test`, 14 cases) covers both modes, `keepRoot`, partial
+   failure, Trash name collisions, and the guarantee that symlinks are unlinked
+   rather than followed — so a link inside a target can never reach outside it.
+
+   **Why the recoverable default earns its place:** during development an
+   erroneous API call moved a 1.8 GB WeChat container — chat history with no
+   server-side copy — out of its home. It was restored intact precisely because
+   the default was a Trash move rather than `rm -rf`. That is the entire argument
+   for keeping it as the default.
+
 6. **`NEVER` tier is undeletable through the UI** — enforced server-side, not by
    hiding a button.
 7. **No dependencies.** Node 20 standard library only. No install step.
 8. **Never follow symlinks** when sizing or moving. Stay on one filesystem.
 9. **Prefer the app's own reclaim path over deletion.** Where a tool ships a
    supported cleanup (`docker system prune`, Xcode's simulator delete, `npm cache
-   clean`), we *show that command* rather than moving its files to the Trash.
+   clean`), we *show that command* rather than deleting its files behind its back.
    Deletion is the fallback, not the default.
 
 ---
@@ -160,7 +225,7 @@ feature, not a comment.
 
 | Tier | Meaning | Color | Deletable |
 |---|---|---|---|
-| `SAFE` | Regenerable. Worst case: one slow rebuild or re-download. | green | yes (Trash) |
+| `SAFE` | Regenerable. Worst case: one slow rebuild or re-download. | green | yes |
 | `CAUTION` | Real cost — re-sign-in, lost local state, multi-GB re-download, broken dev env. | amber | yes, typed confirm |
 | `NEVER` | Live user data or OS-managed state. Permanent loss or instability. | red | **no** |
 
@@ -236,9 +301,13 @@ Every route requires `?t=<sessionToken>`; mismatch → `403`.
 | `GET` | `/api/scan?id=` | Rescan one target. |
 | `GET` | `/api/disk` | `df` + baseline delta for the header gauge. |
 | `POST` | `/api/reveal` | `open -R <path>`. Read-only. |
-| `POST` | `/api/trash` | Move to `~/.Trash`. Rejects `NEVER`. Requires `confirm: <exact label>`. |
+| `POST` | `/api/delete` | Permanent recursive delete (`fs.rm -rf`). Rejects `NEVER` and root-owned. Requires `confirm: <exact label>`. |
+| `GET` | `/api/access` | Combined permission state: FDA (with the responsible app's name) + whether a sudo ticket is live. |
+| `POST` | `/api/access/fda-settings` | Opens the Full Disk Access pane directly via `x-apple.systempreferences:`. |
+| `POST` | `/api/access/unlock` | Takes `{secret}`, obtains a sudo ticket, discards the secret. Never echoes it. `401` on a bad password with a generic reason. |
+| `POST` | `/api/access/lock` | `sudo -k`. Revokes the ticket. |
 
-`/api/trash` must re-validate tier server-side from the catalog, refuse `excludes`,
+`/api/delete` must re-validate tier server-side from the catalog, refuse `excludes`,
 refuse symlinks and unsafely broad paths (`/`, `$HOME`), and append every move to
 `./boomer-actions.log` with timestamp, path, and bytes.
 
@@ -254,6 +323,34 @@ catalog's advice tells people to do.
 
 ## 8. UI spec
 
+### 8.0 Visual language
+
+Modelled on Anthropic/Claude: warm ivory ground, clay accent, editorial serif for
+display type, generous radii, near-flat surfaces.
+
+| Role | Light | Dark |
+|---|---|---|
+| Ground | `#F0EEE6` | `#1F1E1D` |
+| Panel | `#FAF9F5` | `#262624` |
+| Ink | `#141413` | `#F5F4EF` |
+| Accent (clay) | `#C15F3C` | `#D97757` |
+| Safe / Caution / Never | `#5C8A4A` / `#B5813A` / `#A83E30` | `#6E9E5C` / `#C99551` / `#C25A4B` |
+
+The semantic trio is tuned warm so it sits inside the palette rather than fighting
+it — clay-adjacent ochre for caution, brick for never, sage for safe — while
+staying far enough apart to stay legible as treemap fills with white labels.
+
+**Typography.** Styrene and Tiempos are licensed typefaces we cannot ship, and
+rule 3 forbids fetching webfonts (the page must render with Wi-Fi off), so the
+stacks name the real families first and fall back to macOS-native equivalents:
+Charter for Tiempos, the system grotesque for Styrene. Serif is used for display
+type only — page title, stat figures, panel headings — with sans for all UI
+chrome, which is how Claude's own surfaces are set.
+
+**No Anthropic branding.** Palette and typography only: no marks, logo, wordmark,
+or any suggestion of affiliation. This is a local personal tool that borrows a
+visual language, not a product imitating one.
+
 **Header — the restore gauge.** Current System Data, the 12–15 GB baseline marked
 as a line, and the accumulated delta as the headline number. Plus SAFE /
 CAUTION / NEVER subtotals, so "you can get ~13 GB back with zero risk, ~75 GB
@@ -268,7 +365,7 @@ equivalent and toggles with the map — same data, same colors.
 **Right rail — detail.** Label, resolved paths, size, tier badge, then the four
 prose blocks under headings: *What this is* / *Why it exists* / *If you delete
 it* / *Our advice*. Then `reclaimCmd` in a copy button when present, then
-`Reveal in Finder`, `Copy path`, and — only when tier ≠ `NEVER` — Trash.
+`Reveal in Finder`, `Copy path`, and — only when tier ≠ `NEVER` — Delete permanently.
 `NEVER` renders a disabled control with the reason inline.
 
 **Restore Plan tab.** The "back to factory" view: every non-`NEVER` target as an
@@ -283,13 +380,44 @@ information. `prefers-color-scheme` respected.
 
 ---
 
-## 9. Permissions
+## 9. Permissions — handled in the tool
 
-Without **Full Disk Access**, Terminal cannot stat much of `~/Library`. Detect
-via an EPERM probe on `~/Library/Messages`, then show a one-time banner: how to
-grant it (System Settings → Privacy & Security → Full Disk Access), that it is
-**optional**, that scanning still partially works without it, and that we never
-ask for `sudo`. Under-reporting is acceptable; *silent* under-reporting is not.
+Two different permissions block measurement, for two different reasons, and the
+page owns both through a persistent **Access panel** (not a dismissible banner).
+Each row shows a status LED, a plain-language explanation of what is currently
+unmeasurable, and the action that fixes it.
+
+### 9.1 Full Disk Access (TCC)
+
+Blocks `~/Library/Messages`, `~/Library/Mail`, `~/.Trash`, and parts of
+`~/Library/Containers`. Detected with an EPERM probe on `~/Library/Messages`.
+
+FDA **cannot be granted programmatically** — that is the entire point of TCC, and
+any tool claiming otherwise is lying. What we can do, and do:
+
+- **Name the app that actually needs it.** TCC attributes access to the
+  *responsible process*, not to `node`. We walk the process tree to the owning
+  `.app` bundle, so the panel says "Not granted for **Visual Studio Code**"
+  instead of a vague "your terminal". On this machine that detection resolves
+  correctly to Visual Studio Code.
+- **Deep-link straight to the pane** with
+  `x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles`.
+- **Re-check on demand** and rescan automatically when the state changes.
+- Say plainly that the app must be **restarted** after being added, because TCC
+  is evaluated at process start.
+
+### 9.2 Administrator elevation (sudo)
+
+Blocks `/private/var/log`, `/private/var/db/diagnostics`, `/private/var/folders`,
+the Spotlight index, and root-owned parts of `/Library/Caches`.
+
+The panel takes the password inline and exchanges it for a short-lived ticket
+under the envelope in §3.4. The UI must state, at the point of entry, that the
+password is used once and discarded, that it never leaves the Mac, and that
+elevation is **scan-only**. A "Revoke" control is always present once active.
+
+Under-reporting is acceptable; *silent* under-reporting is not — the status line
+carries a live count of how many targets are still blocked.
 
 ---
 
@@ -312,7 +440,7 @@ ask for `sudo`. Under-reporting is acceptable; *silent* under-reporting is not.
 2. **M2 — Scan.** Sizing, permission handling, per-app child breakdown.
 3. **M3 — Server.** Token-guarded HTTP, NDJSON streaming, browser auto-open.
 4. **M4 — GUI.** Treemap, table toggle, detail rail, restore gauge, legend.
-5. **M5 — Plan & actions.** Restore Plan tab, reveal, copy, Trash-move with
+5. **M5 — Plan & actions.** Restore Plan tab, reveal, copy, permanent delete with
    server-side revalidation and the action log.
 
 M1–M4 are read-only and ship first. M5 is additive and independently revertible.
@@ -327,8 +455,8 @@ M1–M4 are read-only and ship first. M5 is additive and independently revertibl
   — the single most important output of this tool on this machine.
 - Scanning never blocks the UI; results stream in.
 - Every target shows all four prose fields.
-- `/api/trash` on a `NEVER` target returns `403` even from a hand-crafted client
-  with a valid token.
+- `/api/delete` on a `NEVER` target — or on any root-owned target — returns `403`
+  even from a hand-crafted client with a valid token.
 - Wi-Fi off: page renders identically.
 - Reported totals are within a sane margin of `du -sh ~/Library`; APFS clones may
   cause under-reporting, and that is expected and documented in the UI.
