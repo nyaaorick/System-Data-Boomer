@@ -5,12 +5,25 @@ look inside it. On this Mac it is **106 GB**. This tool breaks that number into
 named, explained, risk-rated pieces, and shows you which of them you can actually
 get back.
 
+### Run it
+
+**Double-click `Start System Data Boomer.command` in Finder.** That is the whole
+setup. It opens a Terminal window, starts the server, and opens your browser.
+
+From a terminal, either of these does the same thing:
+
 ```bash
+./run.sh
 npm start        # no install step — zero dependencies
 ```
 
-It starts a server on `127.0.0.1`, opens your browser, and scans. A full scan takes
-about 20 seconds.
+A full scan takes about 20 seconds. Press Ctrl-C in the Terminal window to stop.
+
+The launcher checks the things that actually go wrong: Node.js missing (it offers
+`brew install node` if you have Homebrew, otherwise the download page), Node older
+than 18, the script moved out of the project folder, and an instance already
+running. It resolves its own location, so it works from any directory — including
+Finder, which starts you in your home folder.
 
 ## What you get
 
