@@ -19,7 +19,20 @@ const run = promisify(execFile);
 const HOME = homedir();
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(ROOT, 'public');
-const ACTION_LOG = path.join(ROOT, '..', 'boomer-actions.log');
+// ~/Library/Logs is the correct macOS home for this. The previous project-relative
+// path resolved inside the .app bundle once packaged, which is read-only for a
+// non-admin user in /Applications and would break signing.
+const LOG_DIR = path.join(HOME, 'Library', 'Logs', 'System Data Boomer');
+const ACTION_LOG = path.join(LOG_DIR, 'actions.log');
+
+async function appendAction(line) {
+  try {
+    await fs.mkdir(LOG_DIR, { recursive: true });
+    await fs.appendFile(ACTION_LOG, line, 'utf8');
+  } catch {
+    // Logging must never block or fail the operation the user asked for.
+  }
+}
 const TOKEN = randomBytes(16).toString('hex');
 const HOST = '127.0.0.1';
 
@@ -148,13 +161,13 @@ async function handleApi(req, res, url) {
     body.secret = null;
 
     if (!result.ok) return json(res, 401, { error: result.reason || 'could not authorize' });
-    await fs.appendFile(ACTION_LOG, `${new Date().toISOString()}\tELEVATE\tsudo ticket obtained (scan-only)\n`, 'utf8');
+    await appendAction(`${new Date().toISOString()}\tELEVATE\tsudo ticket obtained (scan-only)\n`);
     return json(res, 200, { ok: true, access: await accessState() });
   }
 
   if (route === '/api/access/lock' && req.method === 'POST') {
     await sudoDrop();
-    await fs.appendFile(ACTION_LOG, `${new Date().toISOString()}\tELEVATE\tsudo ticket dropped\n`, 'utf8');
+    await appendAction(`${new Date().toISOString()}\tELEVATE\tsudo ticket dropped\n`);
     return json(res, 200, { ok: true, access: await accessState() });
   }
 
@@ -233,7 +246,7 @@ async function handleApi(req, res, url) {
     const verb = permanent ? 'DELETE' : 'TRASH';
     const line = `${new Date().toISOString()}\t${verb}\t${target.id}\t${collapse(abs)}\t${moved}` +
       (skipped.length ? `\tskipped=${skipped.length}` : '') + '\n';
-    await fs.appendFile(ACTION_LOG, line, 'utf8');
+    await appendAction(line);
 
     return json(res, 200, {
       ok: true,

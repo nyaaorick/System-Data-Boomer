@@ -1,0 +1,23 @@
+# Runtime output
+boomer-actions.log
+
+# Build artefacts
+dist/
+build/
+*.dmg
+*.app
+
+# Dependencies (this project has none, but never commit them if that changes)
+node_modules/
+
+# macOS
+.DS_Store
+.AppleDouble
+._*
+.Spotlight-V100
+.Trashes
+
+# Editors
+.vscode/
+.idea/
+*.swp

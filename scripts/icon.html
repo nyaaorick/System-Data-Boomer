@@ -1,0 +1,22 @@
+<!doctype html><meta charset="utf-8">
+<style>
+  html,body{margin:0;padding:0;width:1024px;height:1024px;background:transparent}
+  .sq{
+    width:1024px;height:1024px;border-radius:230px;overflow:hidden;
+    background:#F0EEE6;display:grid;
+    grid-template-columns:repeat(12,1fr);grid-template-rows:repeat(12,1fr);
+    gap:14px;padding:96px;box-sizing:border-box;
+  }
+  .b{border-radius:18px}
+  /* one big caution block, sage + brick accents: the product in miniature */
+  .a{grid-column:1/8;grid-row:1/8;  background:#C15F3C}
+  .c{grid-column:8/13;grid-row:1/5; background:#B5813A}
+  .d{grid-column:8/13;grid-row:5/8; background:#5C8A4A}
+  .e{grid-column:1/5;grid-row:8/13; background:#5C8A4A}
+  .f{grid-column:5/9;grid-row:8/13; background:#A83E30}
+  .g{grid-column:9/13;grid-row:8/13;background:#B5813A}
+</style>
+<div class="sq">
+  <div class="b a"></div><div class="b c"></div><div class="b d"></div>
+  <div class="b e"></div><div class="b f"></div><div class="b g"></div>
+</div>
