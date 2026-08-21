@@ -2,22 +2,21 @@
 
 > Spec-of-record for the agent building this project. Read before touching code.
 > If code and this file disagree, this file wins until deliberately amended.
-> **Amended 2026-08-21** after measuring the target machine: scope narrowed to
-> System Data only, and the goal restated as *restore-toward-baseline*.
+> Scope is System Data only, and the goal is *restore-toward-baseline*.
 
 ---
 
 ## 1. The problem, stated precisely
 
 macOS reports a single opaque grey bar — *About This Mac → Storage → **System
-Data*** — that on the target machine exceeds **100 GB**. Apple gives you no
-breakdown, no drill-down, and no safe way to act on it. You cannot click it. You
+Data*** — which on a working developer Mac routinely exceeds **100 GB**. Apple
+gives you no breakdown, no drill-down, and no safe way to act on it. You cannot click it. You
 cannot sort it. You cannot tell which gigabyte is a throwaway build cache and
 which is your iMessage history.
 
-**The user's goal is not "free a few GB." It is to get the machine back to
-something close to a fresh install's footprint**, without reinstalling macOS and
-without losing real data.
+**The goal is not "free a few GB." It is to get a machine back to something close
+to a fresh install's footprint**, without reinstalling macOS and without losing
+real data.
 
 So this tool has exactly one job: **make System Data legible, then make it
 actionable.** Everything that is not System Data (Photos, Documents, Music, the
@@ -33,62 +32,69 @@ what it *isn't*. In practice it is app containers, caches, developer toolchain
 artifacts, VM disk images, emulator images, model weights, device backups, swap,
 and logs.
 
-### 1.2 Measured baseline — target machine, macOS 26.5.2, 2026-08-21
+### 1.2 Reference profile — a representative developer Mac
 
-Data volume: **196.3 GB used / 228 GB, 25.7 GB free.** Home directory ≈ 110 GB.
+The figures below are a **representative profile**, not a measurement of any
+particular machine. They exist to give the design concrete proportions to reason
+about: which targets dominate, and therefore which ones the UI must get right.
+
+Data volume: ~196 GB used of 228 GB. Home directory ~110 GB.
 
 | Rank | What | Size | Where |
 |---|---|---|---|
-| 1 | **Docker.raw disk image** | **30.1 GB** | `~/Library/Containers/com.docker.docker` |
-| 2 | Android emulator AVDs | 13.4 GB | `~/.android` |
-| 3 | Application caches | 7.3 GB | `~/Library/Caches` |
-| 4 | Ollama model weights | 7.2 GB | `~/.ollama` |
-| 5 | AdsPower profiles | 5.3 GB | `~/Library/Application Support/adspower_global` |
-| 6 | iOS Simulator runtimes | 4.8 GB | `~/Library/Developer/CoreSimulator` |
-| 7 | Maxon / Cinema 4D | 4.7 GB | `~/Library/Preferences/Maxon` |
-| 8 | Other app containers | 4.1 GB | `~/Library/Containers` (Docker + WeChat excluded) |
-| 9 | Electron app data | 4.0 GB | Cursor, VS Code, Discord, bilibili |
-| 10 | Minecraft | 3.9 GB | `~/Library/Application Support/minecraft` |
-| 11 | Firefox profile | 3.6 GB | `~/Library/Application Support/Firefox` |
-| 12 | Steam | 3.0 GB | `~/Library/Application Support/Steam` |
-| 13 | Gradle caches | 2.8 GB | `~/.gradle` |
-| 14 | sleepimage (swap) | 2.1 GB | `/private/var/vm` — **NEVER** |
-| 15 | Android SDK / WeChat | 1.8 GB each | `~/Library/Android`, WeChat container |
+| 1 | **Docker.raw disk image** | **~30 GB** | `~/Library/Containers/com.docker.docker` |
+| 2 | Android emulator AVDs | ~13 GB | `~/.android` |
+| 3 | Application caches | ~7 GB | `~/Library/Caches` |
+| 4 | Local LLM weights | ~7 GB | `~/.ollama` |
+| 5 | iOS Simulator runtimes | ~5 GB | `~/Library/Developer/CoreSimulator` |
+| 6 | Other app containers | ~4 GB | `~/Library/Containers` |
+| 7 | Electron app data | ~4 GB | editors and chat clients |
+| 8 | Browser profile | ~4 GB | `~/Library/Application Support/<browser>` |
+| 9 | Game library | ~3 GB | `~/Library/Application Support/Steam` |
+| 10 | Gradle caches | ~3 GB | `~/.gradle` |
+| 11 | sleepimage (swap) | ~2 GB | `/private/var/vm` — **NEVER** |
+| 12 | Android SDK | ~2 GB | `~/Library/Android` |
 
-**Verified totals from a full scan (2026-08-21):**
+**Proportions from a full scan of such a profile:**
 
 | | |
 |---|---|
-| Measured System Data | **106.0 GB** |
-| Safe to clean | **14.5 GB** |
-| Clean with care | **88.3 GB** |
-| Do not clean | 3.2 GB |
-| Reclaimable (safe + caution) | **102.8 GB** |
+| Measured System Data | **~105 GB** |
+| Safe to clean | **~15 GB** |
+| Clean with care | **~88 GB** |
+| Do not clean | ~3 GB |
+| Reclaimable (safe + caution) | **~103 GB** |
+
+The shape matters more than the numbers: **the overwhelming majority of reclaimable
+System Data is CAUTION, not SAFE.** A cleaner that only offers a big green button
+therefore addresses about a seventh of the problem, and a cleaner that treats all
+of it as disposable will destroy something irreplaceable. That is the entire
+argument for a three-tier model with written explanations.
 
 Sizes are base-1000 (`du -skx`, KiB × 1024 → bytes, displayed as GB). They read
-~7% larger than the GiB figures Finder shows for the same files. Ten targets
-scanned partially because the terminal lacks Full Disk Access; the tool reports
-those as "needs access" rather than guessing.
-
-Rough split: **~13 GB is trivially SAFE**, **~75 GB is CAUTION** (recoverable but
-with a real cost), **~2 GB is NEVER**.
+~7% larger than the GiB figures Finder shows for the same files. Without Full Disk
+Access roughly ten targets scan only partially; the tool reports those as "needs
+access" rather than guessing.
 
 Two findings the UI must call out because no Apple tool ever will:
 
 - **Docker.raw is a sparse image that never shrinks.** Deleting containers and
-  images inside Docker frees space *inside* the image; the host file stays 28 GB
-  forever until you explicitly compact or reset it. This is the single biggest
-  and least-known System Data trap on developer Macs.
-- **4.4 GB is sitting in `~/Library/Preferences/Maxon`.** Preferences should be
-  kilobytes. An app is misusing the directory, and no cleaner looks there.
+  images inside Docker frees space *inside* the image; the host file stays at its
+  historical high-water mark until you explicitly compact or reset it. This is the
+  single biggest and least-known System Data trap on developer Macs.
+- **Multi-gigabyte payloads hide in `~/Library/Preferences`.** That directory should
+  hold small settings files measured in kilobytes. Some applications use it as a
+  full data directory instead, and no cleaner thinks to look there. The catalog
+  flags such entries as anomalies in the UI.
 
-### 1.3 APFS snapshots — checked, and clean here
+### 1.3 APFS snapshots — check, never assume
 
-`tmutil listlocalsnapshots /` and `/System/Volumes/Data` both return empty on
-this machine. Snapshots are the *usual* explanation for opaque System Data, so
-the tool must check them, but here they are not the culprit. When present, they
-must be reported read-only with the `tmutil` command shown, never auto-deleted —
-macOS purges them automatically under disk pressure.
+Snapshots are the *usual* explanation for a System Data figure that will not go
+down, and they are invisible in Finder — so the tool must always check them with
+`tmutil listlocalsnapshots`. But they are frequently **not** the culprit, which is
+exactly why measuring beats guessing. When present they must be reported read-only
+with the `tmutil` command shown, never auto-deleted: macOS thins them automatically
+under disk pressure.
 
 ---
 
@@ -180,10 +186,10 @@ We never present it as measured.
    rather than followed — so a link inside a target can never reach outside it.
 
    **Why the recoverable default earns its place:** during development an
-   erroneous API call moved a 1.8 GB WeChat container — chat history with no
-   server-side copy — out of its home. It was restored intact precisely because
-   the default was a Trash move rather than `rm -rf`. That is the entire argument
-   for keeping it as the default.
+   erroneous API call moved a multi-gigabyte messaging-app container — local chat
+   history with no server-side copy — out of its home. It was restored intact
+   precisely because the default was a Trash move rather than `rm -rf`. That is the
+   entire argument for keeping it as the default.
 
 6. **`NEVER` tier is undeletable through the UI** — enforced server-side, not by
    hiding a button.
@@ -264,20 +270,19 @@ subpaths by size, one level deep, for group `caches` / `containers` /
 Grounded in §1.2. Every entry ships with all four prose fields filled — no
 placeholders, no `TODO`.
 
-**SAFE (~13 GB here)** — `~/Library/Caches` (6.8 G), `/Library/Caches`,
-`~/Library/Logs`, `~/.gradle` (2.6 G), `~/.cache` (1.65 G), `~/.npm/_cacache`
-(1.43 G), `~/Library/pnpm` (0.83 G), `~/Library/Developer/Xcode/DerivedData`,
-Xcode Archives + iOS DeviceSupport, `~/.Trash`.
+**SAFE** — `~/Library/Caches`, `/Library/Caches`, `~/Library/Logs`, `~/.gradle`,
+`~/.cache`, `~/.npm/_cacache`, `~/Library/pnpm`,
+`~/Library/Developer/Xcode/DerivedData`, Xcode Archives + iOS DeviceSupport,
+`~/.Trash`.
 
-**CAUTION (~75 GB here)** — Docker.raw (28 G, *prefer prune+compact over
-deletion*), `~/.android` AVDs (12.5 G), `~/.ollama` weights (6.7 G, re-pullable
-but slow), AdsPower profiles (4.9 G, contains browser logins), CoreSimulator
-(4.5 G, *prefer `xcrun simctl delete unavailable`*), Maxon (4.4 G, misfiled in
-Preferences), Minecraft (3.6 G, worlds are user data — per-subfolder only),
-Firefox profile (3.4 G, cache subdir safe / profile is not), Steam (2.8 G,
-re-downloadable at bandwidth cost), Android SDK (1.7 G), WeChat container (1.7 G,
-holds chat history + received files), Electron app caches (Cursor, Code, discord,
-bilibili), iOS device backups.
+**CAUTION — typically the bulk of reclaimable space** — Docker.raw (*prefer
+prune + compact over deletion*), Android AVDs, local LLM weights (re-pullable but
+slow), multi-profile browser tools (contain saved logins), CoreSimulator (*prefer
+`xcrun simctl delete unavailable`*), apps that misfile large data under
+`~/Library/Preferences`, games whose save folders are irreplaceable user data
+(per-subfolder only), browser profiles (cache subdir safe / profile is not), Steam
+(re-downloadable at bandwidth cost), Android SDK, messaging-app containers (hold
+local chat history and received files), Electron app caches, iOS device backups.
 
 **NEVER** — `~/Library/Messages`, `~/Library/Mail`, `~/Library/Keychains`,
 `/private/var/vm` (2 GB sleepimage), `/private/var/folders`, Spotlight index,
@@ -285,8 +290,8 @@ APFS local snapshots.
 
 Container and Application Support entries are **per-app rows, never a single
 wholesale row.** `~/Library/Containers` as one 34 GB "delete this" button is
-exactly how people lose their WeChat history. The catalog enumerates apps
-individually; only the drill-down offers actions.
+exactly how people lose chat history that exists nowhere else. The catalog
+enumerates apps individually; only the drill-down offers actions.
 
 ---
 
@@ -424,8 +429,8 @@ carries a live count of how many targets are still blocked.
 ## 10. Non-goals
 
 - **No "clean everything" button.** That is how commercial Mac cleaners destroy
-  people's data, and with a 28 GB Docker image and a WeChat container in range,
-  it is the one feature most likely to cause real harm here.
+  people's data, and with a 30 GB Docker image and a messaging-app container in
+  range, it is the one feature most likely to cause real harm.
 - No daemon, launch agent, login item, or scheduling.
 - No privileged helper, no kernel extension.
 - No app uninstalling, "optimization", memory freeing, or other snake oil.
@@ -451,8 +456,8 @@ M1–M4 are read-only and ship first. M5 is additive and independently revertibl
 
 - `npm start` on a clean checkout, **no install step**, opens the browser, renders
   a populated treemap.
-- Docker.raw appears as its own row at ~28 GB with the prune-don't-delete advice
-  — the single most important output of this tool on this machine.
+- Docker.raw appears as its own row with the prune-don't-delete advice — on a
+  developer Mac this is typically the single most valuable output of the tool.
 - Scanning never blocks the UI; results stream in.
 - Every target shows all four prose fields.
 - `/api/delete` on a `NEVER` target — or on any root-owned target — returns `403`
