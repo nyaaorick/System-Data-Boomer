@@ -65,7 +65,9 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Check desktop assets
-        run: node --check desktop-ui/gate.js
+        run: |
+          for f in desktop-ui/*.js; do node --check "$f" || exit 1; done
+          node --test test/desktop-*.test.mjs
 
       - name: Build the macOS host with embedded assets
         run: cargo build --locked --manifest-path src-tauri/Cargo.toml

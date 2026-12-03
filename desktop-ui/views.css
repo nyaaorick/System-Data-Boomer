@@ -1,9 +1,12 @@
 .candidate-map { display: block; width: 100%; height: auto; }
 .map-cell { cursor: pointer; -webkit-user-select: none; user-select: none; }
 .map-cell rect { stroke: Canvas; stroke-width: 2px; }
-.map-cell.risk-safe rect { fill: #567347; }
-.map-cell.risk-caution rect { fill: #866030; }
-.map-cell.risk-never rect { fill: #984738; }
+.risk-safe { --risk-color: #567347; }
+.risk-caution { --risk-color: #866030; }
+.risk-never { --risk-color: #984738; }
+.map-cell rect { fill: var(--risk-color); }
+.map-legend { display: flex; flex-wrap: wrap; gap: 1rem; margin-block: .65rem; font-size: .85rem; }
+.map-legend span::before { content: ""; display: inline-block; width: .8em; height: .8em; margin-right: .4em; background: var(--risk-color); }
 .map-cell text { fill: #fff; font: 14px -apple-system, BlinkMacSystemFont, sans-serif; pointer-events: none; }
 .map-cell[aria-pressed="true"] rect { stroke: CanvasText; stroke-width: 4px; }
 .map-cell:focus-visible rect { stroke: CanvasText; stroke-width: 5px; stroke-dasharray: 8 3; }

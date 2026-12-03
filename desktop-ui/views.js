@@ -15,7 +15,7 @@ export function kindLabel(kind) {
   return { catalogTarget: 'System data', child: 'Child item', developerArtifact: 'Developer artifact' }[kind] ?? 'Item';
 }
 
-const riskLabel = { safe: 'Safe', caution: 'Use care', never: 'Protected' };
+export const riskLabel = { safe: 'Safe', caution: 'Clean with care', never: 'Protected' };
 const riskOrder = { safe: 0, caution: 1, never: 2 };
 const accessLabel = { missing: 'Missing', needsAccess: 'Needs access', partial: 'Partial size', failed: 'Scan failed' };
 
@@ -122,8 +122,10 @@ function map({ items, selected }) {
       ${maxChars > 3 && height > 26 ? `<text x="${x + 8}" y="${y + 20}">${escapeHtml(shortName)}</text>` : ''}
       ${maxChars > 6 && height > 48 ? `<text x="${x + 8}" y="${y + 40}">${formatBytes(item.bytes)}</text>` : ''}</g>`;
   });
+  const legend = Object.keys(riskLabel).map(risk =>
+    `<span class="risk-${risk}">${riskLabel[risk]}</span>`).join('');
   return crumb + (cells.length
-    ? `<svg class="candidate-map" viewBox="0 0 720 420" role="group" aria-label="Targets by measured size">${cells.join('')}</svg>`
+    ? `<svg class="candidate-map" viewBox="0 0 720 420" role="group" aria-label="Targets by measured size">${cells.join('')}</svg><div class="map-legend">${legend}</div>`
     : '<p>No measured sizes.</p>') + (other.length
     ? `<details class="map-other"${other.some(item => item.id === selected) ? ' open' : ''}><summary>Empty or unmeasured (${other.length})</summary>${other.map(item => candidateButton(item, selected)).join('')}</details>`
     : '');
