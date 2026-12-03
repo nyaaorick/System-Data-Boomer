@@ -1,5 +1,12 @@
 //! Shared state for a native cleaner session.
 
+mod catalog;
+pub use catalog::{CatalogTarget, CATALOG};
+#[cfg(unix)]
+mod scan;
+#[cfg(unix)]
+pub use scan::{Snapshot, TargetScan};
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -27,6 +34,17 @@ impl CleanerContext {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CandidateId(u64);
+
+impl CandidateId {
+    /// Numeric handle for native clients to round-trip within a session.
+    pub fn value(self) -> u64 {
+        self.0
+    }
+
+    pub fn from_value(value: u64) -> Self {
+        Self(value)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PreviewId(u64);
@@ -64,6 +82,9 @@ pub enum AccessStatus {
 pub struct Candidate {
     pub id: CandidateId,
     pub kind: CandidateKind,
+    pub catalog_id: &'static str,
+    /// The exact catalog root containing this direct child.
+    pub parent: Option<CandidateId>,
     pub display_path: PathBuf,
     pub risk: Risk,
     pub eligibility: Eligibility,
@@ -166,6 +187,8 @@ mod tests {
             Candidate {
                 id: candidate,
                 kind: CandidateKind::CatalogTarget,
+                catalog_id: "user-caches",
+                parent: None,
                 display_path: session.context.user_home.join("Library/Caches"),
                 risk: Risk::Safe,
                 eligibility: Eligibility::Eligible,
