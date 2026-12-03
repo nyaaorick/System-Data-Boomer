@@ -68,7 +68,7 @@ function plan({ items, planned, selected }) {
     <span>${formatBytes(item.bytes)}</span></li>`).join('')}</ul>`;
 }
 
-// Squarified layout from src/public/app.js. Each strip uses the shorter edge
+// Squarified treemap layout. Each strip uses the shorter edge
 // of the remaining space and grows while the worst aspect ratio improves.
 function squarify(items, width, height) {
   const total = items.reduce((sum, item) => sum + item.bytes, 0);
