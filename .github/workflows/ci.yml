@@ -58,3 +58,17 @@ jobs:
         run: |
           code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:7777/api/catalog")
           test "$code" = "403" || { echo "expected 403, got $code"; exit 1; }
+
+  desktop:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check desktop assets
+        run: node --check desktop-ui/gate.js
+
+      - name: Build the macOS host with embedded assets
+        run: cargo build --locked --manifest-path src-tauri/Cargo.toml
+
+      - name: Test the authorization gate
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml

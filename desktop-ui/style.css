@@ -1,0 +1,18 @@
+:root {
+  color-scheme: light dark;
+  font: 16px -apple-system, BlinkMacSystemFont, sans-serif;
+  background: #f0eee6;
+  color: #141413;
+}
+
+main { max-width: 34rem; margin: 3rem auto; padding: 0 2rem; }
+h1 { font: 2.5rem Charter, Georgia, serif; }
+h2 { font-size: 1rem; }
+code { overflow-wrap: anywhere; user-select: text; }
+.actions { display: flex; gap: 0.75rem; margin-top: 2rem; }
+button { padding: 0.5rem 1rem; font: inherit; user-select: none; }
+button:focus-visible { outline: 3px solid currentColor; outline-offset: 3px; }
+
+@media (prefers-color-scheme: dark) {
+  :root { background: #1f1e1d; color: #f5f4ef; }
+}
