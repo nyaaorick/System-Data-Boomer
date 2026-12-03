@@ -133,9 +133,12 @@ fn permanent_cleanup_keeps_the_root_and_salvages_accessible_siblings() {
 fn confirmations_bind_each_target_before_any_mutation() {
     let fixture = fixture();
     let safe = cache(&fixture).join("safe");
-    let caution = fixture.context.user_home.join(".android/avd");
+    let caution = fixture
+        .context
+        .user_home
+        .join("Library/Group Containers/group.sample");
     write(&safe, b"cache");
-    write(&caution, b"device");
+    write(&caution, b"group data");
     let mut session = scan(&fixture);
     let safe_id = id(&session, &safe);
     let caution_id = id(&session, &caution);
@@ -145,14 +148,14 @@ fn confirmations_bind_each_target_before_any_mutation() {
         (safe_id, Confirmation::Acknowledge),
         (
             caution_id,
-            Confirmation::TypedName("android emulator images".into()),
+            Confirmation::TypedName("group containers".into()),
         ),
     ]);
     assert!(session.execute(preview, &confirmations).is_err());
     assert!(safe.exists() && caution.exists());
     confirmations.insert(
         caution_id,
-        Confirmation::TypedName("Android emulator images".into()),
+        Confirmation::TypedName("Group Containers".into()),
     );
     assert!(session.execute(preview, &confirmations).is_err());
     let preview = session.preview(&ids, CleanupMode::Permanent).unwrap();
@@ -167,8 +170,11 @@ fn confirmations_bind_each_target_before_any_mutation() {
 #[test]
 fn caution_trash_requires_acknowledgment_and_rescans_expire_handles() {
     let fixture = fixture();
-    let path = fixture.context.user_home.join(".android/avd");
-    write(&path, b"device");
+    let path = fixture
+        .context
+        .user_home
+        .join("Library/Group Containers/group.sample");
+    write(&path, b"group data");
     let mut session = scan(&fixture);
     let old = id(&session, &path);
     let preview = session.preview(&[old], CleanupMode::Trash).unwrap();
@@ -200,8 +206,8 @@ fn caution_trash_requires_acknowledgment_and_rescans_expire_handles() {
         CleanupResult::Completed { .. }
     ));
     assert_eq!(
-        fs::read(fixture.context.trash.join("avd")).unwrap(),
-        b"device"
+        fs::read(fixture.context.trash.join("group.sample")).unwrap(),
+        b"group data"
     );
 }
 

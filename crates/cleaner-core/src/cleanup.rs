@@ -61,6 +61,17 @@ impl CleanerSession {
         let path = &c.display_path;
         let root = match (c.kind, c.parent) {
             (CandidateKind::CatalogTarget, None) => path,
+            (CandidateKind::DeveloperArtifact, Some(id)) => {
+                let parent = self.candidate(id).ok_or("Unknown artifact root.")?;
+                let relative = path
+                    .strip_prefix(&parent.display_path)
+                    .map_err(|_| "Invalid artifact path.")?;
+                if parent.catalog_id != t.id || developer::artifact_reason(t.id, relative).is_none()
+                {
+                    return Err("Unrecognized developer artifact.".into());
+                }
+                &parent.display_path
+            }
             (CandidateKind::Child, Some(id)) => {
                 let parent = self.candidate(id).ok_or("Unknown parent.")?;
                 if parent.catalog_id != t.id || path.parent() != Some(&parent.display_path) {
@@ -90,7 +101,9 @@ impl CleanerSession {
                         return false;
                     }
                     within(&location, path)
-                        || ((other.tier == Risk::Never || other.requires_root)
+                        || ((other.tier == Risk::Never
+                            || other.requires_root
+                            || other.group == "developer")
                             && within(path, &location))
                         || (other.id != t.id && location == *root)
                 })
