@@ -1,4 +1,6 @@
+use crate::cleaner::{self, Finding, Mode, Outcome, Responses, Review};
 use crate::session::{AuthorizationError, Session, Status};
+use cleaner_core::CleanerSession;
 use nix::unistd::{Uid, User};
 use security_framework::authorization::{Authorization, AuthorizationItemSetBuilder, Flags};
 use security_framework_sys::authorization::errAuthorizationCanceled;
@@ -58,6 +60,38 @@ fn cleaner_home(session: State<'_, Session>) -> Result<PathBuf, &'static str> {
     session.authorized_home().map(PathBuf::from)
 }
 
+async fn with_cleaner<T: Send + 'static>(
+    app: tauri::AppHandle,
+    operation: impl FnOnce(&mut CleanerSession) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<Session>().with_cleaner(operation))
+        .await
+        .map_err(|_| "The cleaner operation could not be completed.")?
+}
+
+#[tauri::command]
+async fn scan_cleaner(app: tauri::AppHandle) -> Result<Vec<Finding>, String> {
+    with_cleaner(app, |core| Ok(cleaner::scan(core))).await
+}
+
+#[tauri::command]
+async fn preview_cleaner(
+    app: tauri::AppHandle,
+    ids: Vec<String>,
+    mode: Mode,
+) -> Result<Review, String> {
+    with_cleaner(app, move |core| cleaner::preview(core, ids, mode)).await
+}
+
+#[tauri::command]
+async fn execute_cleaner(
+    app: tauri::AppHandle,
+    id: String,
+    responses: Responses,
+) -> Result<Vec<Outcome>, String> {
+    with_cleaner(app, move |core| cleaner::execute(core, id, responses)).await
+}
+
 #[tauri::command]
 fn quit(app: tauri::AppHandle, session: State<'_, Session>) {
     session.quit();
@@ -73,6 +107,9 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             authorization_status,
             retry_authorization,
             cleaner_home,
+            scan_cleaner,
+            preview_cleaner,
+            execute_cleaner,
             quit
         ])
         .run(tauri::generate_context!())?;

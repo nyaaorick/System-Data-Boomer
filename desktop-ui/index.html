@@ -5,20 +5,52 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>System Data Boomer</title>
   <link rel="stylesheet" href="style.css">
-  <script defer src="gate.js"></script>
+  <link rel="stylesheet" href="views.css">
+  <script type="module" src="gate.js"></script>
 </head>
 <body>
   <main>
-    <h1>System Data Boomer</h1>
+    <header>
+      <div><h1>System Data Boomer</h1><code id="home"></code></div>
+      <div class="actions"><button id="scan" hidden>Rescan</button><button id="quit">Quit</button></div>
+    </header>
     <p id="status" role="status">Checking administrator authorization…</p>
-    <section id="account" hidden>
-      <h2>Session home</h2>
-      <code id="home"></code>
+    <button id="retry" hidden>Retry authorization</button>
+
+    <section id="cleaner" aria-label="Cleaner" hidden>
+      <nav aria-label="Cleaner views">
+        <button data-view="map" aria-pressed="true">Junk map</button>
+        <button data-view="table" aria-pressed="false">All targets</button>
+        <button data-view="plan" aria-pressed="false">Restore plan</button>
+      </nav>
+      <div class="workspace">
+        <div id="candidates"></div>
+        <aside aria-labelledby="detail-name">
+          <h2 id="detail-name">Target details</h2>
+          <p id="empty-detail">Select a target to inspect it.</p>
+          <div id="detail" hidden>
+            <p id="facts"></p>
+            <code id="path"></code>
+            <p id="reason"></p><p id="consequence"></p><code id="command" hidden></code>
+            <button id="toggle-plan"></button>
+          </div>
+        </aside>
+      </div>
+      <section class="plan-bar" aria-label="Cleanup selection">
+        <strong id="total">0 selected</strong>
+        <label>Action <select id="mode"><option value="trash">Move to Trash</option><option value="permanent">Delete permanently</option></select></label>
+        <button id="preview" disabled>Review selection</button>
+      </section>
+      <section id="results" hidden aria-labelledby="results-title">
+        <h2 id="results-title" tabindex="-1">Cleanup results</h2>
+        <ul id="outcomes"></ul>
+      </section>
     </section>
-    <div class="actions">
-      <button id="retry" hidden>Retry authorization</button>
-      <button id="quit">Quit</button>
-    </div>
+    <section id="review" aria-labelledby="review-title" hidden>
+      <h2 id="review-title">Review cleanup</h2>
+      <p id="effect"></p><ul id="review-items"></ul>
+      <div class="actions"><button id="cancel">Cancel</button><button id="execute"></button></div>
+    </section>
   </main>
 </body>
 </html>
