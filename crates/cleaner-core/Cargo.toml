@@ -6,6 +6,7 @@ license = "MIT"
 publish = false
 
 [target.'cfg(unix)'.dependencies]
+getrandom = "0.4"
 rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]

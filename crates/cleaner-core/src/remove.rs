@@ -1,8 +1,9 @@
 //! Filesystem operations for one reviewed target. Every name is relative to a
 //! directory descriptor, including the destination of a Trash move.
+use crate::location::DIRECTORY;
 use crate::{CleanupMode, CleanupResult};
 use rustix::fd::OwnedFd;
-use rustix::fs::{fstat, openat, statat, unlinkat, AtFlags, Dir, FileType, Mode, OFlags, Stat};
+use rustix::fs::{fstat, openat, statat, unlinkat, AtFlags, Dir, FileType, Mode, Stat};
 use rustix::io::Errno;
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
@@ -32,12 +33,7 @@ struct Directory {
 
 impl Directory {
     fn open(parent: &OwnedFd, name: &OsStr, expected: &Stat) -> Result<Self, Errno> {
-        let fd = openat(
-            parent,
-            name,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?;
+        let fd = openat(parent, name, DIRECTORY, Mode::empty())?;
         if !same_entry(expected, &fstat(&fd)?) {
             return Err(Errno::STALE);
         }
@@ -65,6 +61,7 @@ struct Progress {
     processed: usize,
     skipped: usize,
     reason: String,
+    crossed_device: bool,
 }
 
 impl Progress {
@@ -83,6 +80,7 @@ impl Progress {
 
     fn skip(&mut self, name: &OsStr, error: Errno) {
         self.skipped += 1;
+        self.crossed_device |= error == Errno::XDEV;
         if self.reason.is_empty() {
             self.reason = format!("{name:?}: {error}");
             if error == Errno::XDEV {
@@ -204,11 +202,20 @@ fn move_to_trash(
 ) -> Result<(), Errno> {
     use rustix::fs::{renameat_with, RenameFlags};
     let mut destination = name.to_owned();
+    let mut short_name = false;
     for suffix in 1u64.. {
         verify(parent, name, stat)?;
         match renameat_with(parent, name, trash, &destination, RenameFlags::NOREPLACE) {
+            Err(Errno::NAMETOOLONG) if destination != name && !short_name => {
+                short_name = true;
+                destination = OsString::from(format!("Recovered item {suffix}"));
+            }
             Err(Errno::EXIST) => {
-                destination = name.to_owned();
+                destination = if short_name {
+                    OsString::from("Recovered item")
+                } else {
+                    name.to_owned()
+                };
                 destination.push(format!(" {suffix}"));
             }
             result => return result,
@@ -239,12 +246,8 @@ fn process(
         CleanupMode::Trash => {
             let mut measured = Progress::default();
             subtree(fd, entry, stat, false, &mut measured);
-            if measured.skipped > 0 {
-                progress.skipped += measured.skipped;
-                if progress.reason.is_empty() {
-                    progress.reason = measured.reason;
-                }
-                return;
+            if measured.crossed_device {
+                return progress.skip(entry, Errno::XDEV);
             }
             match trash
                 .ok_or(Errno::NOENT)
@@ -253,7 +256,9 @@ fn process(
                 Ok(()) => {
                     progress.bytes += measured.bytes;
                     progress.hard_links.extend(measured.hard_links);
-                    progress.processed += measured.processed;
+                    // Rename succeeds as a unit even when some descendants
+                    // could not be measured. Bytes are the accessible estimate.
+                    progress.processed += 1;
                 }
                 Err(err) => progress.skip(entry, err),
             }

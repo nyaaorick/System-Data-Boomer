@@ -10,7 +10,7 @@ pub struct Fixture {
 
 impl Fixture {
     pub fn new_in(parent: &Path) -> io::Result<Self> {
-        let sandbox = TempDir::new_in(parent)?;
+        let sandbox = TempDir::new_in(parent.canonicalize()?)?;
         let context = CleanerContext {
             user_home: sandbox.path().join("home"),
             trash: sandbox.path().join("trash"),

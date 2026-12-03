@@ -309,3 +309,91 @@ fn changed_ancestor_is_refused_even_when_the_selected_inode_is_unchanged() {
         assert_eq!(fs::read(child.join("data")).unwrap(), b"keep");
     }
 }
+
+#[test]
+fn a_replacement_between_scan_and_preview_needs_a_fresh_scan() {
+    let fixture = fixture();
+    let selected = cache(&fixture).join("selected");
+    write(&selected, b"old");
+    let mut session = scan(&fixture);
+    let old = id(&session, &selected);
+    fs::rename(&selected, fixture.sandbox.path().join("original")).unwrap();
+    write(&selected, b"replacement");
+    assert!(session.preview(&[old], CleanupMode::Trash).is_err());
+    assert_eq!(fs::read(selected).unwrap(), b"replacement");
+}
+
+#[test]
+fn trash_destination_swaps_and_trashing_the_trash_are_refused() {
+    let fixture = fixture();
+    let selected = cache(&fixture).join("selected");
+    write(&selected, b"keep");
+    let mut session = scan(&fixture);
+    let trash = &fixture.context.trash;
+    assert!(session
+        .preview(&[id(&session, trash)], CleanupMode::Trash)
+        .is_err());
+    let preview = session
+        .preview(&[id(&session, &selected)], CleanupMode::Trash)
+        .unwrap();
+    fs::rename(trash, fixture.sandbox.path().join("old-trash")).unwrap();
+    fs::create_dir(trash).unwrap();
+    assert!(session.execute(preview, &BTreeMap::new()).is_err());
+    assert_eq!(fs::read(selected).unwrap(), b"keep");
+    assert_eq!(fs::read_dir(trash).unwrap().count(), 0);
+}
+
+#[test]
+fn trash_can_recover_a_directory_even_when_its_size_is_partial() {
+    let fixture = fixture();
+    let cache = cache(&fixture);
+    let locked = cache.join("app/locked");
+    write(&locked.join("data"), b"recover");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0)).unwrap();
+    let mut session = scan(&fixture);
+    let preview = session
+        .preview(&[id(&session, &cache)], CleanupMode::Trash)
+        .unwrap();
+    let results = session.execute(preview, &BTreeMap::new()).unwrap();
+    let moved = fixture.context.trash.join("app/locked");
+    fs::set_permissions(&moved, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(matches!(results[0].result, CleanupResult::Completed { .. }));
+    assert_eq!(fs::read(moved.join("data")).unwrap(), b"recover");
+}
+
+#[test]
+fn redirected_trash_cannot_authorize_a_protected_catalog_path() {
+    let mut fixture = fixture();
+    let messages = fixture.context.user_home.join("Library/Messages");
+    write(&messages.join("history"), b"protected");
+    fixture.context.trash = messages.clone();
+    let mut session = scan(&fixture);
+    let trash = session
+        .candidates()
+        .find(|c| c.catalog_id == "trash")
+        .unwrap()
+        .id;
+    assert!(session.preview(&[trash], CleanupMode::Permanent).is_err());
+    assert_eq!(fs::read(messages.join("history")).unwrap(), b"protected");
+}
+
+#[test]
+fn a_log_failure_is_reported_alongside_the_cleanup_result() {
+    let fixture = fixture();
+    let selected = cache(&fixture).join("selected");
+    let sentinel = fixture.sandbox.path().join("sentinel");
+    write(&selected, b"cache");
+    write(&sentinel, b"outside");
+    symlink(&sentinel, fixture.context.log_dir.join("actions.log")).unwrap();
+    let mut session = scan(&fixture);
+    let preview = session
+        .preview(&[id(&session, &selected)], CleanupMode::Trash)
+        .unwrap();
+    let outcomes = session.execute(preview, &BTreeMap::new()).unwrap();
+    assert!(matches!(
+        outcomes[0].result,
+        CleanupResult::Completed { .. }
+    ));
+    assert!(outcomes[0].log_error.is_some());
+    assert_eq!(fs::read(sentinel).unwrap(), b"outside");
+}

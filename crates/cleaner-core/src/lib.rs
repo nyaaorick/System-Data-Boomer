@@ -3,6 +3,14 @@
 mod catalog;
 pub use catalog::{CatalogTarget, CATALOG};
 #[cfg(unix)]
+mod action_log;
+#[cfg(unix)]
+mod cleanup;
+#[cfg(unix)]
+mod location;
+#[cfg(unix)]
+mod remove;
+#[cfg(unix)]
 mod scan;
 #[cfg(unix)]
 pub use scan::{Snapshot, TargetScan};
@@ -101,17 +109,38 @@ pub enum CleanupMode {
     Permanent,
 }
 
+/// A response to the risk prompt for one selected candidate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Confirmation {
+    Acknowledge,
+    TypedName(String),
+}
+
+impl PreviewId {
+    pub fn value(self) -> u64 {
+        self.0
+    }
+    pub fn from_value(value: u64) -> Self {
+        Self(value)
+    }
+}
+
 /// The exact selection and mode reviewed together.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Approval {
     pub targets: Vec<CandidateId>,
     pub mode: CleanupMode,
+    pub required: BTreeMap<CandidateId, Confirmation>,
+    #[cfg(unix)]
+    trash_identity: Option<Vec<location::Object>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct TargetOutcome {
     pub target: CandidateId,
     pub result: CleanupResult,
+    /// A log write failed after the filesystem outcome was known.
+    pub log_error: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -137,6 +166,8 @@ pub struct CleanerSession {
     context: CleanerContext,
     scan_index: BTreeMap<CandidateId, Candidate>,
     approvals: BTreeMap<PreviewId, Approval>,
+    #[cfg(unix)]
+    identities: BTreeMap<CandidateId, location::Identity>,
 }
 
 impl CleanerSession {
@@ -145,6 +176,8 @@ impl CleanerSession {
             context,
             scan_index: BTreeMap::new(),
             approvals: BTreeMap::new(),
+            #[cfg(unix)]
+            identities: BTreeMap::new(),
         }
     }
 
@@ -167,6 +200,8 @@ impl CleanerSession {
     /// Invalidate reviewed selections whenever a new scan starts.
     pub fn clear_scan(&mut self) {
         self.approvals.clear();
+        #[cfg(unix)]
+        self.identities.clear();
         self.scan_index.clear();
     }
 }
@@ -202,6 +237,9 @@ mod tests {
             Approval {
                 targets: vec![candidate],
                 mode: CleanupMode::default(),
+                required: BTreeMap::new(),
+                #[cfg(unix)]
+                trash_identity: None,
             },
         );
 
