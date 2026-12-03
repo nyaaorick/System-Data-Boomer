@@ -6,12 +6,19 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing version tag to rebuild
+        type: string
+        required: false
 
 jobs:
   desktop:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
 
       - uses: actions/setup-node@v4
         with:
@@ -57,21 +64,24 @@ jobs:
           test "$(readlink "$mount/Applications")" = /Applications
 
       - name: Prepare Apple Silicon release assets
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
           version="$(plutil -extract version raw -o - src-tauri/tauri.conf.json)"
-          test "$GITHUB_REF_NAME" = "v$version"
+          test "$RELEASE_TAG" = "v$version"
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
           test "$(uname -m)" = arm64
           cargo build --locked --release --manifest-path crates/cleaner-mcp/Cargo.toml
           binary="crates/cleaner-mcp/target/release/cleaner-mcp"
-          lipo -verify_arch arm64 "$binary"
+          lipo "$binary" -verify_arch arm64
           mkdir -p release-assets
           cp "dist/System-Data-Boomer-$version.dmg" "release-assets/System-Data-Boomer-$version-macos-arm64.dmg"
           tar -czf "release-assets/cleaner-mcp-$version-macos-arm64.tar.gz" -C "$(dirname "$binary")" cleaner-mcp
           (cd release-assets && shasum -a 256 *.dmg *.tar.gz > SHA256SUMS)
 
       - uses: actions/upload-artifact@v4
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
         with:
           name: macos-arm64-release
           path: release-assets/
