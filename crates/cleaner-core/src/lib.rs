@@ -7,6 +7,8 @@ mod action_log;
 #[cfg(unix)]
 mod cleanup;
 #[cfg(unix)]
+mod developer;
+#[cfg(unix)]
 mod location;
 #[cfg(unix)]
 mod remove;
@@ -91,7 +93,7 @@ pub struct Candidate {
     pub id: CandidateId,
     pub kind: CandidateKind,
     pub catalog_id: &'static str,
-    /// The exact catalog root containing this direct child.
+    /// The exact catalog root containing this child or developer artifact.
     pub parent: Option<CandidateId>,
     pub display_path: PathBuf,
     pub risk: Risk,
