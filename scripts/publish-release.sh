@@ -67,8 +67,7 @@ else
       "The app is **not signed with an Apple Developer ID**, so macOS will call it" \
       "unidentified on first launch. Right-click the app → Open → Open. Once only." \
       "" \
-      "Requires macOS 11+ and Node.js 18+. Node is not bundled, which is why the" \
-      "download is tiny." \
+      "Requires macOS 11 or newer and a Mac matching the build architecture." \
       "" \
       "\`\`\`" \
       "sha256  $SHA" \

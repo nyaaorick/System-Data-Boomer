@@ -7,8 +7,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  test:
-    # macOS-only by design: the tests exercise real filesystem semantics.
+  desktop:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -17,63 +16,41 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Syntax check every module
+      - name: Test all cleaner-core units and filesystem fixtures
+        shell: bash
         run: |
-          for f in src/*.js src/public/app.js test/*.mjs; do
-            node --check "$f" || exit 1
-          done
+          log="$RUNNER_TEMP/cleaner-core.log"
+          cargo test --locked --manifest-path crates/cleaner-core/Cargo.toml -- --format pretty | tee "$log"
+          grep -Fx 'test remove::tests::permanent_cleanup_preserves_a_replacement_on_either_side_of_capture ... ok' "$log"
+          grep -Fx 'test remove::tests::failed_restore_preserves_both_files_and_reports_the_recovery_path ... ok' "$log"
 
-      - name: Test the local MCP server against disposable roots
+      - name: Test the MCP protocol against disposable roots
         run: cargo test --locked --manifest-path crates/cleaner-mcp/Cargo.toml --test stdio
 
-      - name: Unit tests
-        run: npm test
-
-      - name: Launcher is executable and valid
-        run: |
-          test -x run.sh || { echo "run.sh is not executable"; exit 1; }
-          bash -n run.sh
-          bash -n "Start System Data Boomer.command"
-
-      - name: Server boots and serves over loopback
-        run: |
-          node src/server.js --no-open > /tmp/boot.log 2>&1 &
-          for i in $(seq 1 30); do
-            grep -q 'http://127' /tmp/boot.log && break
-            sleep 1
-          done
-          cat /tmp/boot.log
-          TOKEN=$(grep -o 't=[a-f0-9]*' /tmp/boot.log | head -1 | cut -d= -f2)
-          test -n "$TOKEN" || { echo "server never printed a URL"; exit 1; }
-          code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:7777/")
-          test "$code" = "200" || { echo "page returned $code"; exit 1; }
-
-      - name: Refuses a protected target even with a valid token
-        run: |
-          TOKEN=$(grep -o 't=[a-f0-9]*' /tmp/boot.log | head -1 | cut -d= -f2)
-          body=$(curl -s -X POST -H 'content-type: application/json' \
-            -d '{"id":"messages","path":"~/Library/Messages","mode":"permanent","confirm":"Messages history"}' \
-            "http://127.0.0.1:7777/api/delete?t=$TOKEN")
-          echo "$body"
-          echo "$body" | grep -q 'NEVER' || { echo "protected target was NOT refused"; exit 1; }
-
-      - name: Rejects requests with no session token
-        run: |
-          code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:7777/api/catalog")
-          test "$code" = "403" || { echo "expected 403, got $code"; exit 1; }
-
-  desktop:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Check desktop assets
-        run: |
-          for f in desktop-ui/*.js; do node --check "$f" || exit 1; done
-          node --test test/desktop-*.test.mjs
-
-      - name: Build the macOS host with embedded assets
-        run: cargo build --locked --manifest-path src-tauri/Cargo.toml
-
-      - name: Test the authorization gate
+      - name: Test the desktop authorization gate and session
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+
+      - name: Check the launchers and desktop interactions
+        run: |
+          for f in run.sh "Start System Data Boomer.command" scripts/build-dmg.sh; do
+            test -x "$f"
+            bash -n "$f"
+          done
+          for f in desktop-ui/*.js; do node --check "$f"; done
+          npm test
+
+      - name: Build the native app and unsigned disk image
+        run: ./scripts/build-dmg.sh
+
+      - name: Inspect the packaged app
+        run: |
+          image=(dist/*.dmg)
+          hdiutil verify "${image[0]}"
+          mount="$(mktemp -d)"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "${image[0]}"
+          trap 'hdiutil detach "$mount"' EXIT
+          app="$mount/System Data Boomer.app/Contents"
+          executable="$(plutil -extract CFBundleExecutable raw -o - "$app/Info.plist")"
+          test -x "$app/MacOS/$executable"
+          file "$app/MacOS/$executable" | grep -F 'Mach-O'
+          test "$(readlink "$mount/Applications")" = /Applications
