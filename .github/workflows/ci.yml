@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -54,3 +55,24 @@ jobs:
           test -x "$app/MacOS/$executable"
           file "$app/MacOS/$executable" | grep -F 'Mach-O'
           test "$(readlink "$mount/Applications")" = /Applications
+
+      - name: Prepare Apple Silicon release assets
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version="$(plutil -extract version raw -o - src-tauri/tauri.conf.json)"
+          test "$GITHUB_REF_NAME" = "v$version"
+          test "$(uname -m)" = arm64
+          cargo build --locked --release --manifest-path crates/cleaner-mcp/Cargo.toml
+          binary="crates/cleaner-mcp/target/release/cleaner-mcp"
+          lipo -verify_arch arm64 "$binary"
+          mkdir -p release-assets
+          cp "dist/System-Data-Boomer-$version.dmg" "release-assets/System-Data-Boomer-$version-macos-arm64.dmg"
+          tar -czf "release-assets/cleaner-mcp-$version-macos-arm64.tar.gz" -C "$(dirname "$binary")" cleaner-mcp
+          (cd release-assets && shasum -a 256 *.dmg *.tar.gz > SHA256SUMS)
+
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: macos-arm64-release
+          path: release-assets/
+          if-no-files-found: error

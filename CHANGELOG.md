@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] — 2026-12-03
+
+- Replaced the browser launcher with a native Tauri app that requests administrator authorization on startup. The desktop views share keyboard focus and selection, with selectable paths and shorter copy.
+- Added developer cleanup for rebuildable Xcode, npm, Gradle and pip artifacts.
+- Added a local MCP server for scanning, previewing and executing a confirmed cleanup through the same Rust core as the desktop app.
+
 ## [1.0.0] — 2026-08-21
 
 First release.
