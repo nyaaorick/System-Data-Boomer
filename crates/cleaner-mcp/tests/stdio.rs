@@ -49,14 +49,13 @@ fn cleanup_over_stdio() {
 
     // A deep subtree exceeds this child's descriptor limit even as root.
     // Accessible siblings can still be cleaned, giving a real partial outcome.
-    let gradle = home.join(".gradle");
-    let mut deep = gradle.clone();
+    let build_cache = home.join(".gradle/caches/build-cache-1");
+    let mut deep = build_cache.clone();
     for _ in 0..80 {
         deep.push("d");
     }
-    fs::create_dir_all(&deep).unwrap();
-    fs::write(deep.join("keep"), b"unreachable cache").unwrap();
-    fs::write(gradle.join("shallow"), vec![0; 8192]).unwrap();
+    fs::create_dir_all(build_cache.join("d")).unwrap();
+    fs::write(build_cache.join("shallow"), vec![0; 8192]).unwrap();
 
     let mut child = Command::new("sh")
         .args([
@@ -104,7 +103,7 @@ fn cleanup_over_stdio() {
             .clone()
     };
     let child_id = find(&selected);
-    let gradle_id = find(&gradle);
+    let cache_id = find(&build_cache);
     assert!(child_id.is_string());
     let protected = find(&home.join("Library/Messages"));
     assert_eq!(
@@ -136,10 +135,10 @@ fn cleanup_over_stdio() {
     assert_eq!(fs::read(trash.join("selected")).unwrap(), b"selected cache");
     assert_eq!(fs::read(unselected).unwrap(), b"keep");
 
-    let review = client.call("preview", json!({"ids":[gradle_id],"mode":"permanent"}));
+    let review = client.call("preview", json!({"ids":[cache_id],"mode":"permanent"}));
     let review = &review["result"]["structuredContent"];
     assert_eq!(
-        review["requiredConfirmations"][gradle_id.as_str().unwrap()],
+        review["requiredConfirmations"][cache_id.as_str().unwrap()],
         true
     );
     let denied = client.call(
@@ -147,9 +146,11 @@ fn cleanup_over_stdio() {
         json!({"previewId":review["previewId"],"confirmed":true,"confirmations":{}}),
     );
     assert_eq!(denied["result"]["isError"], true);
-    assert!(gradle.join("shallow").exists());
-    let review = client.call("preview", json!({"ids":[gradle_id],"mode":"permanent"}));
+    assert!(build_cache.join("shallow").exists());
+    let review = client.call("preview", json!({"ids":[cache_id],"mode":"permanent"}));
     let review = &review["result"]["structuredContent"];
+    fs::create_dir_all(&deep).unwrap();
+    fs::write(deep.join("keep"), b"unreachable cache").unwrap();
     let partial = client.call(
         "execute",
         json!({"previewId":review["previewId"],"confirmed":true,
@@ -162,13 +163,13 @@ fn cleanup_over_stdio() {
         result["structuredContent"]
     );
     let outcome = &result["structuredContent"]["outcomes"][0];
-    assert_eq!(outcome["id"], gradle_id);
+    assert_eq!(outcome["id"], cache_id);
     assert_eq!(outcome["status"], "partial");
     assert!(outcome["skipped"].as_u64().unwrap() > 0);
     assert!(outcome["processedBytes"].is_u64());
     assert!(outcome["reason"].is_string());
     assert!(outcome["logError"].is_null());
-    assert!(!gradle.join("shallow").exists());
+    assert!(!build_cache.join("shallow").exists());
     assert_eq!(fs::read(deep.join("keep")).unwrap(), b"unreachable cache");
 
     drop(client.input);
