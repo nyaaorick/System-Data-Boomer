@@ -21,7 +21,7 @@ pub struct TargetScan {
     pub estimated_bytes: Option<u64>,
     pub access: AccessStatus,
     pub roots: Vec<CandidateId>,
-    /// Largest direct children across all of this target's roots.
+    /// Largest direct children and attributed developer artifacts across all roots.
     pub children: Vec<CandidateId>,
     pub child_count: usize,
     pub snapshots: Vec<Snapshot>,
@@ -119,9 +119,12 @@ struct Child {
     path: PathBuf,
     measurement: Measurement,
     linked: bool,
+    artifact: Option<&'static str>,
+    ancestors: Vec<location::Object>,
 }
 
 struct Directory {
+    object: location::Object,
     fd: OwnedFd,
     names: std::vec::IntoIter<OsString>,
 }
@@ -157,6 +160,8 @@ impl Walker {
                     path: path.to_owned(),
                     measurement: size,
                     linked: kind == FileType::Symlink,
+                    artifact: None,
+                    ancestors: Vec::new(),
                 },
                 directory: None,
                 device: dev,
@@ -190,8 +195,11 @@ impl Walker {
                 path: path.to_owned(),
                 measurement: size,
                 linked: false,
+                artifact: None,
+                ancestors: Vec::new(),
             },
             directory: Some(Directory {
+                object: location::Object::from(&opened),
                 fd: dir,
                 names: names.into_iter(),
             }),
@@ -210,12 +218,13 @@ impl Walker {
             .inspect(parent, path, None)?
             .expect("the root establishes its device");
         let mut total = root.item;
-        let mut direct: Vec<Child> = Vec::new();
+        let mut children: Vec<Child> = Vec::new();
         let mut stack = Vec::new();
         if let Some(dir) = root.directory {
             stack.push((path.to_owned(), dir, None::<usize>));
         }
-        // Charge each entry to the root and, when requested, its direct child.
+        // Charge each entry to the root and at most one drill-down candidate.
+        // An artifact owns its subtree even inside a larger mixed-use directory.
         // Keep traversal state on the heap for deeply nested cache directories.
         while !stack.is_empty() {
             let at_root = stack.len() == 1;
@@ -230,7 +239,8 @@ impl Walker {
             {
                 continue;
             }
-            let (item, directory) = match self.inspect(&dir.fd, &child_path, Some(root.device)) {
+            let (mut item, directory) = match self.inspect(&dir.fd, &child_path, Some(root.device))
+            {
                 Ok(Some(entry)) => (entry.item, entry.directory),
                 Ok(None) => continue,
                 Err(err) => (
@@ -239,23 +249,31 @@ impl Walker {
                         path: child_path.clone(),
                         measurement: Measurement::error(err),
                         linked: false,
+                        artifact: None,
+                        ancestors: Vec::new(),
                     },
                     None,
                 ),
             };
             total.measurement.add_descendant(item.measurement);
             let mut owner = *owner;
-            if at_root && breakdown {
-                owner = Some(direct.len());
-                direct.push(item);
+            if target.group == "developer" && directory.is_some() {
+                item.artifact =
+                    developer::artifact_reason(target.id, child_path.strip_prefix(path).unwrap());
+            }
+            if (at_root && breakdown) || item.artifact.is_some() {
+                item.ancestors
+                    .extend(stack.iter().map(|(_, dir, _)| dir.object));
+                owner = Some(children.len());
+                children.push(item);
             } else if let Some(index) = owner {
-                direct[index].measurement.add_descendant(item.measurement);
+                children[index].measurement.add_descendant(item.measurement);
             }
             if let Some(dir) = directory {
                 stack.push((child_path, dir, owner));
             }
         }
-        Ok((total, direct))
+        Ok((total, children))
     }
 }
 
@@ -306,7 +324,12 @@ impl CleanerSession {
             let (item, direct) = open_parent(&path)
                 .and_then(|(dir, parents)| {
                     lineage = parents;
-                    walker.measure(&dir, &path, target, target.breakdown || per_child)
+                    walker.measure(
+                        &dir,
+                        &path,
+                        target,
+                        target.breakdown || per_child || target.group == "developer",
+                    )
                 })
                 .unwrap_or_else(|err| {
                     (
@@ -315,6 +338,8 @@ impl CleanerSession {
                             path,
                             measurement: Measurement::error(err),
                             linked: false,
+                            artifact: None,
+                            ancestors: Vec::new(),
                         },
                         Vec::new(),
                     )
@@ -335,10 +360,13 @@ impl CleanerSession {
                 .then_with(|| a.path.cmp(&b.path))
         });
         row.child_count = children.len();
-        for (parent, child) in children.into_iter().take(CHILD_LIMIT) {
+        for (rank, (parent, child)) in children.into_iter().enumerate() {
+            if rank >= CHILD_LIMIT && child.artifact.is_none() {
+                continue;
+            }
             let root = &self.identities[&parent];
             let mut lineage = root.parents.clone();
-            lineage.push(root.entry.object);
+            lineage.extend_from_slice(&child.ancestors);
             row.children
                 .push(self.index_candidate(target, Some(parent), child, false, &lineage));
         }
@@ -354,6 +382,7 @@ impl CleanerSession {
         lineage: &[location::Object],
     ) -> CandidateId {
         let id = CandidateId(NEXT_ID.fetch_add(1, Ordering::Relaxed));
+        let artifact = item.artifact;
         let reason = if target.tier == Risk::Never {
             Some("Protected catalog entry.")
         } else if target.requires_root {
@@ -365,6 +394,10 @@ impl CleanerSession {
             AccessStatus::Readable | AccessStatus::Partial
         ) {
             Some("Path unavailable.")
+        } else if target.group == "developer" && artifact.is_none() {
+            Some("No rebuildable artifact identified at this path.")
+        } else if artifact.is_some() && item.measurement.access != AccessStatus::Readable {
+            Some("Cache contents could not be fully measured.")
         } else if per_child {
             Some("Review individual entries inside this directory.")
         } else {
@@ -385,7 +418,9 @@ impl CleanerSession {
                 id,
                 catalog_id: target.id,
                 parent,
-                kind: if parent.is_some() {
+                kind: if artifact.is_some() {
+                    CandidateKind::DeveloperArtifact
+                } else if parent.is_some() {
                     CandidateKind::Child
                 } else {
                     CandidateKind::CatalogTarget
@@ -397,7 +432,7 @@ impl CleanerSession {
                 } else {
                     Eligibility::Eligible
                 },
-                reason: reason.unwrap_or(target.advice).to_owned(),
+                reason: reason.or(artifact).unwrap_or(target.advice).to_owned(),
                 estimated_bytes: item.measurement.bytes,
                 access: item.measurement.access,
             },
