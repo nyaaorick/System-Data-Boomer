@@ -102,3 +102,48 @@ pub(crate) fn record(
     );
     file.write_all(line.as_bytes())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    #[test]
+    fn creates_private_log_and_preserves_existing_entries() -> io::Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let home = fixture.path().canonicalize()?;
+        let context = CleanerContext::macos(&home);
+        open_log(&context)?.write_all(b"first\n")?;
+        open_log(&context)?.write_all(b"second\n")?;
+        let log = context.log_dir.join("actions.log");
+        assert_eq!(fs::read(&log)?, b"first\nsecond\n");
+        assert_eq!(fs::metadata(log)?.permissions().mode() & 0o077, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn linked_directories_and_log_files_cannot_redirect_writes() -> io::Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let base = fixture.path().canonicalize()?;
+        let context = CleanerContext::macos(&base.join("home"));
+        let outside = base.join("outside");
+        fs::create_dir(&context.user_home)?;
+        fs::create_dir(&outside)?;
+        symlink(&outside, context.user_home.join("Library"))?;
+        assert!(open_log(&context).is_err());
+        assert_eq!(fs::read_dir(&outside)?.count(), 0);
+        fs::remove_file(context.user_home.join("Library"))?;
+        fs::create_dir_all(&context.log_dir)?;
+        let log = context.log_dir.join("actions.log");
+        let sentinel = outside.join("sentinel");
+        fs::write(&sentinel, b"keep")?;
+        symlink(&sentinel, &log)?;
+        assert!(open_log(&context).is_err());
+        fs::remove_file(&log)?;
+        fs::hard_link(&sentinel, &log)?;
+        assert!(open_log(&context).is_err());
+        assert_eq!(fs::read(sentinel)?, b"keep");
+        Ok(())
+    }
+}
