@@ -1,0 +1,19 @@
+{
+  "productName": "System Data Boomer",
+  "version": "1.0.0",
+  "identifier": "com.nyaaorick.system-data-boomer",
+  "build": { "frontendDist": "../desktop-ui" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [{ "label": "main", "title": "System Data Boomer", "width": 640, "height": 420 }],
+    "security": {
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'",
+      "capabilities": [{
+        "identifier": "desktop",
+        "windows": ["main"],
+        "permissions": ["allow-authorization-status", "allow-retry-authorization", "allow-cleaner-home", "allow-quit"]
+      }]
+    }
+  },
+  "bundle": { "icon": ["../assets/icon-1024.png", "../assets/AppIcon.icns"] }
+}
