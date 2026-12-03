@@ -397,3 +397,27 @@ fn a_log_failure_is_reported_alongside_the_cleanup_result() {
     assert!(outcomes[0].log_error.is_some());
     assert_eq!(fs::read(sentinel).unwrap(), b"outside");
 }
+
+#[test]
+fn permanent_cleanup_refuses_a_redirected_staging_directory() {
+    let fixture = fixture();
+    let selected = cache(&fixture).join("selected");
+    write(&selected, b"reviewed");
+    let outside = fixture.sandbox.path().join("outside");
+    write(&outside.join("sentinel"), b"outside");
+    symlink(&outside, fixture.context.log_dir.join("Pending cleanup")).unwrap();
+
+    let mut session = scan(&fixture);
+    let target = id(&session, &selected);
+    let preview = session.preview(&[target], CleanupMode::Permanent).unwrap();
+    let outcomes = session
+        .execute(
+            preview,
+            &BTreeMap::from([(target, Confirmation::Acknowledge)]),
+        )
+        .unwrap();
+    assert!(matches!(outcomes[0].result, CleanupResult::Failed { .. }));
+    assert_eq!(fs::read(selected).unwrap(), b"reviewed");
+    assert_eq!(fs::read(outside.join("sentinel")).unwrap(), b"outside");
+    assert_eq!(fs::read_dir(outside).unwrap().count(), 1);
+}

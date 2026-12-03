@@ -215,6 +215,7 @@ impl CleanerSession {
                     c.kind == CandidateKind::CatalogTarget,
                     review.mode,
                     trash.as_ref(),
+                    &self.context.log_dir,
                 ),
                 Err(reason) => CleanupResult::Refused { reason },
             };
