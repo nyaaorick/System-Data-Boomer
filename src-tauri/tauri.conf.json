@@ -5,13 +5,13 @@
   "build": { "frontendDist": "../desktop-ui" },
   "app": {
     "withGlobalTauri": true,
-    "windows": [{ "label": "main", "title": "System Data Boomer", "width": 640, "height": 420 }],
+    "windows": [{ "label": "main", "title": "System Data Boomer", "width": 1060, "height": 760 }],
     "security": {
       "csp": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'",
       "capabilities": [{
         "identifier": "desktop",
         "windows": ["main"],
-        "permissions": ["allow-authorization-status", "allow-retry-authorization", "allow-cleaner-home", "allow-quit"]
+        "permissions": ["allow-authorization-status", "allow-retry-authorization", "allow-cleaner-home", "allow-scan-cleaner", "allow-preview-cleaner", "allow-execute-cleaner", "allow-quit"]
       }]
     }
   },

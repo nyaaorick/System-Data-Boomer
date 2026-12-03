@@ -20,11 +20,17 @@ pub enum AuthorizationError {
 pub struct Session {
     home: PathBuf,
     status: Mutex<Status>,
+    #[cfg(unix)]
+    cleaner: Mutex<cleaner_core::CleanerSession>,
 }
 
 impl Session {
     pub fn new(home: PathBuf) -> Self {
         Self {
+            #[cfg(unix)]
+            cleaner: Mutex::new(cleaner_core::CleanerSession::new(
+                cleaner_core::CleanerContext::macos(&home),
+            )),
             home,
             status: Mutex::new(Status::Locked),
         }
@@ -62,6 +68,19 @@ impl Session {
         }
     }
 
+    #[cfg(unix)]
+    pub fn with_cleaner<T>(
+        &self,
+        operation: impl FnOnce(&mut cleaner_core::CleanerSession) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut cleaner = self
+            .cleaner
+            .lock()
+            .map_err(|_| "The cleaner session stopped.")?;
+        self.authorized_home()?;
+        operation(&mut cleaner)
+    }
+
     pub fn quit(&self) {
         *self.status.lock().unwrap() = Status::Quit;
     }
@@ -94,6 +113,21 @@ mod tests {
         );
         session.quit();
         assert!(session.authorized_home().is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cleaner_operations_require_an_active_grant() {
+        let home = PathBuf::from("/Users/cleaner");
+        let session = Session::new(home.clone());
+        assert!(session.with_cleaner::<()>(|_| panic!("locked")).is_err());
+        session.authorize(|| Ok(()));
+        assert_eq!(
+            session.with_cleaner(|core| Ok(core.context().user_home.clone())),
+            Ok(home)
+        );
+        session.quit();
+        assert!(session.with_cleaner::<()>(|_| panic!("quit")).is_err());
     }
 
     #[test]

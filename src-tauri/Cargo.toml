@@ -4,7 +4,6 @@ version = "1.0.0"
 edition = "2021"
 publish = false
 
-# The desktop host can be built independently of the cleaner core.
 [workspace]
 
 [features]
@@ -14,7 +13,12 @@ custom-protocol = ["tauri/custom-protocol"]
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 
+[target.'cfg(unix)'.dev-dependencies]
+cleaner-core = { path = "../crates/cleaner-core" }
+tempfile = "3"
+
 [target.'cfg(target_os = "macos")'.dependencies]
+cleaner-core = { path = "../crates/cleaner-core" }
 nix = { version = "0.31", features = ["user"] }
 security-framework = "3"
 security-framework-sys = "2"

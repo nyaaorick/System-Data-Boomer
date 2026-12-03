@@ -1,3 +1,5 @@
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod cleaner;
 #[cfg(target_os = "macos")]
 mod desktop;
 #[cfg(any(target_os = "macos", test))]

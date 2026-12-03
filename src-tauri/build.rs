@@ -5,6 +5,9 @@ fn main() {
             "authorization_status",
             "retry_authorization",
             "cleaner_home",
+            "scan_cleaner",
+            "preview_cleaner",
+            "execute_cleaner",
             "quit",
         ]),
     ))
