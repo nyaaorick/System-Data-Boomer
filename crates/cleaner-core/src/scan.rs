@@ -1,8 +1,9 @@
 //! Read-only catalog measurement. All traversal below a context root is
 //! relative to an open directory and refuses to open symlinks.
+use crate::location::{open_parent, Identity, Stamp, DIRECTORY};
 use crate::*;
 use rustix::fd::OwnedFd;
-use rustix::fs::{fstat, open, openat, statat, AtFlags, Dir, FileType, Mode, OFlags};
+use rustix::fs::{fstat, openat, statat, AtFlags, Dir, FileType, Mode};
 use rustix::io::Errno;
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
@@ -11,10 +12,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 const CHILD_LIMIT: usize = 20;
-const DIRECTORY: OFlags = OFlags::RDONLY
-    .union(OFlags::DIRECTORY)
-    .union(OFlags::NOFOLLOW)
-    .union(OFlags::CLOEXEC);
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug)]
@@ -102,7 +99,7 @@ fn summarize(roots: impl Iterator<Item = Measurement>) -> Measurement {
     }
 }
 
-fn resolve(context: &CleanerContext, path: &str) -> PathBuf {
+pub(crate) fn resolve(context: &CleanerContext, path: &str) -> PathBuf {
     if path == "~/.Trash" {
         context.trash.clone()
     } else if let Some(relative) = path.strip_prefix("~/") {
@@ -112,28 +109,13 @@ fn resolve(context: &CleanerContext, path: &str) -> PathBuf {
     }
 }
 
-// The host supplies trusted base directories. Open each subsequent component
-// separately so a linked ancestor of a catalog target cannot redirect the scan.
-fn open_parent(context: &CleanerContext, path: &Path) -> Result<OwnedFd, Errno> {
-    let parent = path.parent().ok_or(Errno::INVAL)?;
-    let base = [&context.user_home, &context.system_root]
-        .into_iter()
-        .filter(|base| parent.starts_with(base))
-        .max_by_key(|base| base.components().count());
-    let base = base.map(PathBuf::as_path).unwrap_or(parent);
-    let mut dir = open(base, DIRECTORY, Mode::empty())?;
-    for component in parent.strip_prefix(base).unwrap().components() {
-        dir = openat(&dir, component.as_os_str(), DIRECTORY, Mode::empty())?;
-    }
-    Ok(dir)
-}
-
 struct Walker {
     catalog_roots: HashSet<PathBuf>,
     hard_links: HashSet<(u64, u64)>,
 }
 
 struct Child {
+    stamp: Option<Stamp>,
     path: PathBuf,
     measurement: Measurement,
     linked: bool,
@@ -171,6 +153,7 @@ impl Walker {
             }
             return Ok(Some(Entry {
                 item: Child {
+                    stamp: Some(Stamp::from(&stat)),
                     path: path.to_owned(),
                     measurement: size,
                     linked: kind == FileType::Symlink,
@@ -203,6 +186,7 @@ impl Walker {
         names.sort_unstable();
         Ok(Some(Entry {
             item: Child {
+                stamp: Some(Stamp::from(&stat)),
                 path: path.to_owned(),
                 measurement: size,
                 linked: false,
@@ -251,6 +235,7 @@ impl Walker {
                 Ok(None) => continue,
                 Err(err) => (
                     Child {
+                        stamp: None,
                         path: child_path.clone(),
                         measurement: Measurement::error(err),
                         linked: false,
@@ -317,11 +302,16 @@ impl CleanerSession {
                 .iter()
                 .any(|p| p != &path && p.starts_with(&path));
             let per_child = nested || matches!(target.id, "group-containers" | "electron-caches");
-            let (item, direct) = open_parent(&self.context, &path)
-                .and_then(|dir| walker.measure(&dir, &path, target, target.breakdown || per_child))
+            let mut lineage = Vec::new();
+            let (item, direct) = open_parent(&path)
+                .and_then(|(dir, parents)| {
+                    lineage = parents;
+                    walker.measure(&dir, &path, target, target.breakdown || per_child)
+                })
                 .unwrap_or_else(|err| {
                     (
                         Child {
+                            stamp: None,
                             path,
                             measurement: Measurement::error(err),
                             linked: false,
@@ -330,7 +320,7 @@ impl CleanerSession {
                     )
                 });
             let measurement = item.measurement;
-            let root = self.index_candidate(target, None, item, per_child);
+            let root = self.index_candidate(target, None, item, per_child, &lineage);
             row.roots.push(root);
             measurements.push(measurement);
             children.extend(direct.into_iter().map(|child| (root, child)));
@@ -346,8 +336,11 @@ impl CleanerSession {
         });
         row.child_count = children.len();
         for (parent, child) in children.into_iter().take(CHILD_LIMIT) {
+            let root = &self.identities[&parent];
+            let mut lineage = root.parents.clone();
+            lineage.push(root.entry.object);
             row.children
-                .push(self.index_candidate(target, Some(parent), child, false));
+                .push(self.index_candidate(target, Some(parent), child, false, &lineage));
         }
         row
     }
@@ -358,6 +351,7 @@ impl CleanerSession {
         parent: Option<CandidateId>,
         item: Child,
         per_child: bool,
+        lineage: &[location::Object],
     ) -> CandidateId {
         let id = CandidateId(NEXT_ID.fetch_add(1, Ordering::Relaxed));
         let reason = if target.tier == Risk::Never {
@@ -376,6 +370,15 @@ impl CleanerSession {
         } else {
             None
         };
+        if let Some(entry) = item.stamp {
+            self.identities.insert(
+                id,
+                Identity {
+                    parents: lineage.to_vec(),
+                    entry,
+                },
+            );
+        }
         self.scan_index.insert(
             id,
             Candidate {
